@@ -5,8 +5,15 @@ QWidget {
     font-family: "Microsoft YaHei UI", "Segoe UI";
     font-size: 9.75pt;
 }
-QWidget#topBar, QWidget#topBar QLabel {
+QWidget#topBar, QWidget#topBar QLabel, QMenuBar {
     background: $toolbar;
+}
+QMenuBar::item {
+    padding: 5px 10px;
+    background: transparent;
+}
+QMenuBar::item:selected {
+    background: $hover;
 }
 QLabel#brand {
     font-size: 12.75pt;
@@ -16,7 +23,38 @@ QLabel#brand {
 QLabel#filename, QLabel#stageLabel, QLabel#fileInfo, QStatusBar {
     color: $muted;
 }
-QPushButton, QComboBox, QLineEdit {
+QLabel#parameterValue {
+    color: $muted;
+}
+QLabel#parameterValue[adjusted="true"] {
+    color: $accent_label;
+    font-weight: 700;
+}
+QLabel#exportPreview {
+    background: $canvas;
+    color: $muted;
+}
+QSplitter::handle:horizontal {
+    background: $border;
+    margin: 0 7px;
+}
+QSplitter::handle:horizontal:hover {
+    background: $accent;
+}
+QToolButton#overlaySection {
+    background: $control;
+    border: 1px solid $border;
+    border-radius: 4px;
+    padding: 8px;
+    text-align: left;
+}
+QToolButton#overlaySection:hover {
+    background: $hover;
+}
+QToolButton#overlaySection:focus {
+    border-color: $accent;
+}
+QPushButton, QComboBox, QLineEdit, QSpinBox {
     background: $control;
     border: 1px solid $border;
     border-radius: 4px;
@@ -26,7 +64,7 @@ QPushButton, QComboBox, QLineEdit {
 QPushButton:hover, QComboBox:hover {
     background: $hover;
 }
-QPushButton:focus, QComboBox:focus, QLineEdit:focus {
+QPushButton:focus, QComboBox:focus, QLineEdit:focus, QSpinBox:focus {
     border-color: $accent;
 }
 QPushButton#primary {
@@ -45,12 +83,6 @@ QPushButton:disabled, QPushButton#primary:disabled {
 }
 QPushButton:pressed {
     background: $pressed;
-}
-QPushButton#appearance::menu-indicator {
-    subcontrol-origin: padding;
-    subcontrol-position: center right;
-    width: 10px;
-    height: 6px;
 }
 QCheckBox::indicator:unchecked {
     width: 14px;
@@ -148,23 +180,8 @@ QSlider {
 }
 QSlider::groove:horizontal {
     height: 4px;
-    background: $track;
-    border-radius: 2px;
-}
-QSlider::sub-page:horizontal {
-    background: $track_fill;
-    border-radius: 2px;
-}
-QSlider::add-page:horizontal {
-    background: $track;
-    border-radius: 2px;
 }
 QSlider::handle:horizontal {
     width: 12px;
-    background: $accent;
-    border-radius: 6px;
     margin: -4px 0;
-}
-QSlider::handle:horizontal:hover {
-    background: $accent_hover;
 }

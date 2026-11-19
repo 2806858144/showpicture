@@ -1,5 +1,5 @@
-from PySide6.QtCore import Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QRectF, QSize, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QColorDialog, QComboBox, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from editor.widgets import SliderRow
@@ -11,7 +11,6 @@ class OverlayPanel(QWidget):
 
     def __init__(self, defaults: TextSettings, placeholder: str):
         super().__init__()
-        self.defaults = defaults
         self.color = defaults.color
         self.content = QLineEdit()
         self.content.setPlaceholderText(placeholder)
@@ -40,6 +39,19 @@ class OverlayPanel(QWidget):
         layout.addStretch()
 
     def update_color_button(self) -> None:
+        ratio = self.devicePixelRatioF()
+        size = self.fontMetrics().height()
+        pixmap = QPixmap(round(size * ratio), round(size * ratio))
+        pixmap.setDevicePixelRatio(ratio)
+        pixmap.fill(QColor(0, 0, 0, 0))
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor("#87939e"), 1))
+        painter.setBrush(QColor(self.color))
+        painter.drawRoundedRect(QRectF(1, 1, size - 2, size - 2), 3, 3)
+        painter.end()
+        self.color_button.setIcon(QIcon(pixmap))
+        self.color_button.setIconSize(QSize(size, size))
         self.color_button.setText(f"文字颜色  {self.color.upper()}")
 
     def select_color(self) -> None:
@@ -55,10 +67,11 @@ class OverlayPanel(QWidget):
             self.opacity.slider.value(), self.color,
         )
 
-    def reset(self) -> None:
-        self.content.clear()
-        self.position.setCurrentText(self.defaults.position)
-        self.size.reset()
-        self.opacity.reset()
-        self.color = self.defaults.color
+    def set_settings(self, settings: TextSettings) -> None:
+        if self.content.text() != settings.content:
+            self.content.setText(settings.content)
+        self.position.setCurrentText(settings.position)
+        self.size.slider.setValue(settings.size)
+        self.opacity.slider.setValue(settings.opacity)
+        self.color = settings.color
         self.update_color_button()

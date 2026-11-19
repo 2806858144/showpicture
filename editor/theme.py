@@ -7,9 +7,9 @@ DARK = {
     "toolbar": "#22272d",
     "text": "#eef1f3",
     "muted": "#a9b3bc",
-    "control": "#2a3037",
-    "border": "#3b454f",
-    "hover": "#333d46",
+    "control": "#303840",
+    "border": "#38434d",
+    "hover": "#3b4853",
     "pressed": "#41525b",
     "disabled_surface": "#252a2f",
     "disabled_text": "#87939e",
@@ -18,12 +18,14 @@ DARK = {
     "accent_text": "#122824",
     "accent_label": "#a0ead9",
     "track": "#46535e",
-    "track_fill": "#557c77",
     "scroll_thumb": "#5c6874",
     "scroll_hover": "#80919e",
     "canvas": "#131619",
     "grid": "#343c46",
     "guide": "#55616d",
+    "curve_red": "#fa918c",
+    "curve_green": "#a8da89",
+    "curve_blue": "#8ebcff",
 }
 
 LIGHT = {
@@ -42,12 +44,14 @@ LIGHT = {
     "accent_text": "#ffffff",
     "accent_label": "#0c6555",
     "track": "#b9c5cd",
-    "track_fill": "#73a89b",
     "scroll_thumb": "#8799a6",
     "scroll_hover": "#647d8c",
     "canvas": "#e4e9ed",
     "grid": "#d7dfe5",
     "guide": "#8799a6",
+    "curve_red": "#ac322f",
+    "curve_green": "#30752a",
+    "curve_blue": "#2359aa",
 }
 
 THEMES = {"light": LIGHT, "dark": DARK}

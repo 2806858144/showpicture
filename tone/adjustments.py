@@ -20,6 +20,7 @@ class ToneSettings:
     hsl: tuple[tuple[int, int, int], ...] = ((0, 0, 0),) * len(HUE_CENTERS)
     curve: tuple[int, ...] = CURVE_X
     equalize: bool = False
+    channel_curves: tuple[tuple[int, ...], ...] = (CURVE_X,) * 3
 
 
 def adjust_hsl(image: np.ndarray, settings: ToneSettings) -> np.ndarray:
@@ -68,6 +69,12 @@ def apply_tone(image: np.ndarray, settings: ToneSettings) -> np.ndarray:
     if settings.curve != CURVE_X:
         lut = np.rint(np.interp(np.arange(256), CURVE_X, settings.curve)).astype(np.uint8)
         result = cv2.LUT(result, lut)
+    if settings.channel_curves != (CURVE_X,) * 3:
+        levels = np.arange(256)
+        lut = np.column_stack([
+            np.rint(np.interp(levels, CURVE_X, curve)) for curve in settings.channel_curves
+        ]).astype(np.uint8)
+        result = cv2.LUT(result, lut.reshape(1, 256, 3))
     if settings.equalize:
         ycrcb = cv2.cvtColor(result, cv2.COLOR_RGB2YCrCb)
         ycrcb[..., 0] = cv2.equalizeHist(ycrcb[..., 0])

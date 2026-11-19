@@ -1,29 +1,30 @@
+from collections import deque
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QSize, QThreadPool, QTimer, Qt
+from PySide6.QtCore import QEvent, QPropertyAnimation, QSettings, QSize, QThreadPool, QTimer, Qt
 from PySide6.QtGui import QAction, QActionGroup, QImage, QKeySequence
 from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton,
-    QTabWidget, QVBoxLayout, QWidget,
+    QDialog, QFileDialog, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
+    QPushButton, QSizePolicy, QSplitter, QStyle, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
-from fileio.images import load_image, to_qimage
+from fileio.images import load_image, to_array, to_qimage
 from geometry.crop_dialog import CropDialog
 from geometry.operations import resize_for_preview, rotate_right_angles
 from overlay.panel import OverlayPanel
 from tone.panel import TonePanel
+from .export_dialog import ExportDialog
 from .pipeline import FULL_FRAME, EditSettings
 from .theme import STYLESHEET, THEMES
-from .widgets import DragScrollArea, ImageCanvas, SliderRow
-from .worker import RenderTask
+from .widgets import DefaultSlider, DragScrollArea, ElidedLabel, ImageCanvas, SliderRow
+from .worker import RenderTask, brightness_histogram
 
 
 class EditorWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("ShowPicture")
-        self.setMinimumSize(QSize(835, 540))
-        self.resize(1150, 760)
+        self.setAcceptDrops(True)
         self.preferences = QSettings("ShowPicture", "ShowPicture")
         self.original = None
         self.source_path = None
@@ -34,12 +35,26 @@ class EditorWindow(QMainWindow):
         self.revision = 0
         self.preview_task = None
         self.export_task = None
+        self.preview_pending = False
+        self.preview_error = ""
+        self.export_message = ""
+        self.closing = False
+        self.history = deque(maxlen=60)
+        self.redo_history = deque(maxlen=60)
+        self.current_edits = EditSettings()
+        self.restoring = False
+        self.gesture_start = None
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(2)
         self.preview_timer = QTimer(self, singleShot=True, interval=75)
         self.preview_timer.timeout.connect(self.start_preview)
+        self.export_message_timer = QTimer(self, singleShot=True, interval=9000)
+        self.export_message_timer.timeout.connect(self.clear_export_message)
         self.build_ui()
         self.set_theme(self.preferences.value("theme", "dark", type=str))
+        available = self.screen().availableGeometry().size()
+        unit = self.fontMetrics().height()
+        self.resize(QSize(1150, 760).boundedTo(available - QSize(unit * 2, unit * 4)))
 
     def build_ui(self):
         root = QWidget()
@@ -51,23 +66,30 @@ class EditorWindow(QMainWindow):
         toolbar = QWidget()
         toolbar.setObjectName("topBar")
         bar = QHBoxLayout(toolbar)
-        bar.setContentsMargins(18, 11, 18, 11)
         brand = QLabel("ShowPicture")
         brand.setObjectName("brand")
-        self.filename = QLabel()
+        self.filename = ElidedLabel()
         self.filename.setObjectName("filename")
+        self.filename.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.filename.setTextFormat(Qt.TextFormat.PlainText)
         self.open_button = QPushButton("打开图片")
         self.open_button.clicked.connect(self.open_image)
         self.compare = QPushButton("按住查看原图")
         self.compare.pressed.connect(lambda: self.show_image(True))
         self.compare.released.connect(lambda: self.show_image(False))
-        self.reset_button = QPushButton("重置编辑")
-        self.reset_button.clicked.connect(self.reset_edits)
-        self.theme_button = QPushButton("外观")
-        self.theme_button.setObjectName("appearance")
-        self.theme_button.setMinimumWidth(70)
-        theme_menu = QMenu(self.theme_button)
+        file_menu = self.menuBar().addMenu("文件")
+        self.open_action = file_menu.addAction("打开图片", self.open_image)
+        self.open_action.setShortcut(QKeySequence.StandardKey.Open)
+        self.export_action = file_menu.addAction("导出图片…", self.export_image)
+        self.export_action.setShortcut(QKeySequence("Ctrl+Shift+S"))
+        edit_menu = self.menuBar().addMenu("编辑")
+        self.undo_action = edit_menu.addAction("撤销", self.undo)
+        self.undo_action.setShortcut(QKeySequence("Ctrl+Z"))
+        self.redo_action = edit_menu.addAction("重做", self.redo)
+        self.redo_action.setShortcut(QKeySequence("Ctrl+Shift+Z"))
+        edit_menu.addSeparator()
+        self.reset_action = edit_menu.addAction("重置编辑", self.reset_edits)
+        theme_menu = self.menuBar().addMenu("外观")
         theme_group = QActionGroup(theme_menu)
         self.theme_actions = {}
         for name, label in (("light", "浅色"), ("dark", "深色")):
@@ -77,32 +99,32 @@ class EditorWindow(QMainWindow):
             theme_group.addAction(action)
             self.theme_actions[name] = action
         theme_group.triggered.connect(self.change_theme)
-        self.theme_button.setMenu(theme_menu)
         self.export_button = QPushButton("导出")
         self.export_button.setObjectName("primary")
         self.export_button.clicked.connect(self.export_image)
         bar.addWidget(brand)
         bar.addWidget(self.filename, 1)
-        for button in (self.open_button, self.compare, self.reset_button, self.theme_button, self.export_button):
+        for button in (self.open_button, self.compare, self.export_button):
             bar.addWidget(button)
         layout.addWidget(toolbar)
 
-        body = QHBoxLayout()
-        body.setContentsMargins(14, 14, 14, 0)
-        body.setSpacing(14)
-        stage = QVBoxLayout()
+        self.body = QSplitter(Qt.Orientation.Horizontal)
+        self.body.setChildrenCollapsible(False)
+        self.bar_layout = bar
+        stage_widget = QWidget()
+        stage = QVBoxLayout(stage_widget)
+        stage.setContentsMargins(0, 0, 0, 0)
         self.stage_label = QLabel("预览")
         self.stage_label.setObjectName("stageLabel")
-        self.canvas = ImageCanvas("打开图片开始编辑")
+        self.canvas = ImageCanvas("拖入一张图片，或点击「打开图片」")
         stage.addWidget(self.stage_label)
         stage.addWidget(self.canvas, 1)
         self.file_info = QLabel()
         self.file_info.setObjectName("fileInfo")
         stage.addWidget(self.file_info)
-        body.addLayout(stage, 1)
+        self.body.addWidget(stage_widget)
 
         self.tabs = QTabWidget()
-        self.tabs.setFixedWidth(325)
         geometry = QWidget()
         geometry_layout = QVBoxLayout(geometry)
         crop_button = QPushButton("裁剪")
@@ -139,24 +161,67 @@ class EditorWindow(QMainWindow):
         self.watermark = OverlayPanel(defaults.watermark, "输入水印署名")
         self.text.changed.connect(self.schedule_preview)
         self.watermark.changed.connect(self.schedule_preview)
-        self.add_panel(self.text, "文字")
-        self.add_panel(self.watermark, "水印")
-        body.addWidget(self.tabs)
-        layout.addLayout(body, 1)
+        overlays = QWidget()
+        overlay_layout = QVBoxLayout(overlays)
+        for title, panel, expanded in (("文字", self.text, True), ("水印", self.watermark, False)):
+            toggle = QToolButton()
+            toggle.setObjectName("overlaySection")
+            toggle.setText(title)
+            toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            toggle.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            toggle.setCheckable(True)
+            toggle.setChecked(expanded)
+            toggle.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
+            toggle.toggled.connect(panel.setVisible)
+            toggle.toggled.connect(lambda opened, button=toggle: button.setArrowType(
+                Qt.ArrowType.DownArrow if opened else Qt.ArrowType.RightArrow
+            ))
+            panel.setVisible(expanded)
+            panel.content.installEventFilter(self)
+            overlay_layout.addWidget(toggle)
+            overlay_layout.addWidget(panel)
+        overlay_layout.addStretch()
+        self.add_panel(overlays, "文字与水印")
+        self.body.addWidget(self.tabs)
+        self.body.setStretchFactor(0, 1)
+        self.body.setStretchFactor(1, 0)
+        layout.addWidget(self.body, 1)
 
-        self.open_action = QAction("打开图片", self)
-        self.open_action.setShortcut(QKeySequence.StandardKey.Open)
-        self.open_action.triggered.connect(self.open_image)
-        self.addAction(self.open_action)
-        self.export_action = QAction("导出图片", self)
-        self.export_action.setShortcut(QKeySequence("Ctrl+Shift+S"))
-        self.export_action.triggered.connect(self.export_image)
-        self.addAction(self.export_action)
+        self.sliders = self.tabs.findChildren(DefaultSlider)
+        for slider in self.sliders:
+            slider.sliderPressed.connect(self.start_history_group)
+            slider.sliderReleased.connect(self.end_history_group)
+        self.tone.curve.editing_started.connect(self.start_history_group)
+        self.tone.curve.editing_finished.connect(self.end_history_group)
+        self.tab_effect_widget = None
+        self.tab_animation = QPropertyAnimation(parent=self, propertyName=b"opacity", duration=50)
+        self.tab_animation.setStartValue(0.72)
+        self.tab_animation.setEndValue(1.0)
+        self.tab_animation.finished.connect(self.clear_tab_effect)
+        self.tabs.currentChanged.connect(self.animate_tab)
         self.update_availability()
-        self.statusBar().showMessage("就绪")
+        self.update_status()
 
     def add_panel(self, widget: QWidget, label: str) -> None:
         self.tabs.addTab(DragScrollArea(widget), label)
+
+    def clear_tab_effect(self) -> None:
+        self.tab_animation.setTargetObject(None)
+        if self.tab_effect_widget is not None:
+            self.tab_effect_widget.setGraphicsEffect(None)
+            self.tab_effect_widget = None
+
+    def animate_tab(self, index: int) -> None:
+        self.tab_animation.stop()
+        self.clear_tab_effect()
+        panel = self.tabs.widget(index)
+        if panel is None or not self.style().styleHint(QStyle.StyleHint.SH_Widget_Animation_Duration):
+            return
+        self.tab_effect_widget = panel.viewport()
+        effect = QGraphicsOpacityEffect(self.tab_effect_widget)
+        self.tab_effect_widget.setGraphicsEffect(effect)
+        self.tab_animation.setTargetObject(effect)
+        self.tab_animation.start()
 
     def change_theme(self, action: QAction) -> None:
         name = action.data()
@@ -168,15 +233,27 @@ class EditorWindow(QMainWindow):
         self.colors = THEMES[name]
         self.setStyleSheet(STYLESHEET.substitute(self.colors))
         self.theme_actions[name].setChecked(True)
-        for widget in (self.canvas, self.tone.curve):
+        for widget in (self.canvas, self.tone.curve, *self.sliders):
             widget.colors = self.colors
             widget.update()
+        if not self.tabs.minimumWidth():
+            unit = self.canvas.fontMetrics().height()
+            self.tabs.setMinimumWidth(unit * 16)
+            self.tabs.setMaximumWidth(unit * 23)
+            self.canvas.setMinimumSize(unit * 14, unit * 11)
+            self.body.setHandleWidth(unit)
+            self.body.setContentsMargins(unit, unit // 2, unit, 0)
+            self.bar_layout.setContentsMargins(unit, unit // 2, unit, unit // 2)
+            self.body.setSizes([unit * 44, unit * 19])
+        self.filename.update_text()
 
     def update_availability(self) -> None:
         loaded = self.original is not None
         self.tabs.setEnabled(loaded)
         self.compare.setEnabled(loaded)
-        self.reset_button.setEnabled(loaded)
+        self.reset_action.setEnabled(loaded and self.current_edits != EditSettings())
+        self.undo_action.setEnabled(loaded and bool(self.history))
+        self.redo_action.setEnabled(loaded and bool(self.redo_history))
         can_export = loaded and self.export_task is None
         self.export_button.setEnabled(can_export)
         self.export_action.setEnabled(can_export)
@@ -187,6 +264,25 @@ class EditorWindow(QMainWindow):
         )
         if path:
             self.load_path(path)
+
+    def dragEnterEvent(self, event) -> None:
+        if any(url.isLocalFile() and Path(url.toLocalFile()).is_file() for url in event.mimeData().urls()):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:
+        for url in event.mimeData().urls():
+            if url.isLocalFile() and Path(url.toLocalFile()).is_file():
+                self.load_path(url.toLocalFile())
+                event.acceptProposedAction()
+                return
+
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() == QEvent.Type.ShortcutOverride:
+            key = QKeySequence(event.keyCombination())
+            if key in (self.undo_action.shortcut(), self.redo_action.shortcut()):
+                event.ignore()
+                return True
+        return super().eventFilter(watched, event)
 
     def load_path(self, path: str) -> None:
         try:
@@ -199,21 +295,62 @@ class EditorWindow(QMainWindow):
         self.source_path = Path(path)
         self.original_preview = thumbnail
         self.edited_preview = self.original_preview
-        self.filename.setText(self.source_path.name)
+        self.filename.set_filename(self.source_path.name)
         self.filename.setToolTip(str(self.source_path))
-        self.reset_edits()
+        self.history.clear()
+        self.redo_history.clear()
+        self.gesture_start = None
+        self.current_edits = EditSettings()
+        self.apply_settings(self.current_edits)
+        self.tone.set_histogram(brightness_histogram(to_array(thumbnail)))
+        self.face_info.clear()
         self.update_availability()
         self.show_image(False)
 
     def reset_edits(self) -> None:
-        self.rotation = 0
-        self.crop = FULL_FRAME
-        self.tone.reset()
-        for row in self.detail_controls:
-            row.reset()
-        self.text.reset()
-        self.watermark.reset()
+        self.apply_settings(EditSettings())
+
+    def apply_settings(self, edits: EditSettings) -> None:
+        self.restoring = True
+        try:
+            self.rotation, self.crop = edits.rotation, edits.crop
+            self.tone.set_settings(edits.tone)
+            for row, value in zip(self.detail_controls, (edits.smooth, edits.sharpen, edits.dehaze, edits.beauty)):
+                row.slider.setValue(value)
+            self.text.set_settings(edits.text)
+            self.watermark.set_settings(edits.watermark)
+        finally:
+            self.restoring = False
         self.schedule_preview()
+
+    def start_history_group(self) -> None:
+        self.gesture_start = self.current_edits
+
+    def end_history_group(self) -> None:
+        previous = self.gesture_start
+        self.gesture_start = None
+        if previous is not None and previous != self.current_edits:
+            self.record_edit(previous)
+            self.update_availability()
+
+    def record_edit(self, previous: EditSettings) -> None:
+        self.history.append(previous)
+        self.redo_history.clear()
+
+    def undo(self) -> None:
+        self.end_history_group()
+        self.restore_history(self.history, self.redo_history)
+
+    def redo(self) -> None:
+        self.end_history_group()
+        self.restore_history(self.redo_history, self.history)
+
+    def restore_history(self, source, destination) -> None:
+        if source:
+            destination.append(self.current_edits)
+            self.current_edits = source.pop()
+            self.apply_settings(self.current_edits)
+            self.update_availability()
 
     def rotate(self, steps: int) -> None:
         self.rotation = (self.rotation + steps) % 4
@@ -226,11 +363,13 @@ class EditorWindow(QMainWindow):
 
     def edit_crop(self) -> None:
         rotated = rotate_right_angles(self.original, self.rotation)
-        dialog = CropDialog(to_qimage(resize_for_preview(rotated)), self.crop, self)
+        height, width = rotated.shape[:2]
+        dialog = CropDialog(to_qimage(resize_for_preview(rotated)), self.crop, self, source_size=QSize(width, height))
         dialog.canvas.colors = self.colors
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.crop = dialog.canvas.box
             self.schedule_preview()
+        dialog.deleteLater()
 
     def settings(self) -> EditSettings:
         return EditSettings(
@@ -241,34 +380,47 @@ class EditorWindow(QMainWindow):
         )
 
     def schedule_preview(self) -> None:
-        if self.original is None:
+        if self.original is None or self.restoring:
             return
+        edits = self.settings()
+        if edits != self.current_edits:
+            if self.gesture_start is None:
+                self.record_edit(self.current_edits)
+            self.current_edits = edits
+            self.update_availability()
         self.revision += 1
+        self.preview_pending = True
+        self.preview_error = ""
+        self.clear_export_message()
         self.preview_timer.start()
 
     def start_preview(self) -> None:
-        if self.preview_task is None:
-            self.preview_task = RenderTask(self.revision, self.original, self.settings())
+        if self.preview_task is None and not self.closing:
+            self.preview_task = RenderTask(self.revision, self.original, self.current_edits)
             self.preview_task.signals.finished.connect(self.finish_preview)
             self.pool.start(self.preview_task)
 
-    def finish_preview(self, revision, image, faces, error) -> None:
+    def finish_preview(self, revision, output, faces, error) -> None:
         self.preview_task = None
+        if self.closing:
+            return
         if revision != self.revision:
             if not self.preview_timer.isActive():
                 self.start_preview()
             return
+        self.preview_pending = False
+        self.preview_error = error
+        self.update_status()
         if error:
-            self.statusBar().showMessage(f"预览失败：{error}")
+            self.face_info.clear()
             return
-        self.edited_preview = image
+        self.edited_preview, histogram = output
+        self.tone.set_histogram(histogram)
         self.show_image(self.compare.isDown())
         if self.beauty.slider.value():
             self.face_info.setText(f"检测到 {faces} 张人脸" if faces else "未检测到人脸")
         else:
             self.face_info.clear()
-        if self.statusBar().currentMessage().startswith("预览失败"):
-            self.statusBar().showMessage("就绪")
 
     def show_image(self, compare: bool) -> None:
         image = self.original_preview if compare else self.edited_preview
@@ -281,40 +433,75 @@ class EditorWindow(QMainWindow):
     def export_image(self) -> None:
         if self.original is None or self.export_task is not None:
             return
-        suggestion = self.source_path.with_stem(f"{self.source_path.stem}-edited").with_suffix(".png")
-        path, chosen = QFileDialog.getSaveFileName(
-            self, "导出图片", str(suggestion), "PNG (*.png);;JPEG (*.jpg *.jpeg)"
-        )
-        if not path:
+        dialog = ExportDialog(self.original, self.current_edits, self.pool, self)
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        image_format, _ = dialog.options()
+        data = dialog.data
+        dialog.deleteLater()
+        if not accepted or data is None:
             return
-        if not Path(path).suffix:
-            path += ".jpg" if chosen.startswith("JPEG") else ".png"
-        if Path(path).resolve() == self.source_path.resolve():
-            QMessageBox.warning(self, "请选择其他文件名", "导出文件需与当前打开的原图使用不同路径。")
-            return
-        self.export_to(path)
 
-    def export_to(self, path: str) -> None:
-        self.export_task = RenderTask(self.revision, self.original, self.settings(), path)
+        extensions = (".jpg", ".jpeg") if image_format == b"jpeg" else (".png",)
+        file_type = "JPEG (*.jpg *.jpeg)" if image_format == b"jpeg" else "PNG (*.png)"
+        suggestion = self.source_path.with_name(f"{self.source_path.stem}-edited{extensions[0]}")
+        picker = QFileDialog(self, "保存图片", str(suggestion.parent), file_type)
+        picker.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        picker.setDefaultSuffix(extensions[0][1:])
+        picker.selectFile(suggestion.name)
+        while picker.exec() == QDialog.DialogCode.Accepted:
+            filenames = picker.selectedFiles()
+            if not filenames:
+                break
+            path = Path(filenames[0])
+            if path.suffix.lower() not in extensions:
+                QMessageBox.warning(self, "文件扩展名不匹配", f"请选择 {' 或 '.join(extensions)} 文件名。")
+            elif path.resolve() == self.source_path.resolve():
+                QMessageBox.warning(self, "请选择其他文件名", "导出文件需与当前打开的原图使用不同路径。")
+            else:
+                self.export_to(str(path), data)
+                break
+        picker.deleteLater()
+
+    def export_to(self, path: str, data=None) -> None:
+        self.export_task = RenderTask(self.revision, self.original, self.settings(), path, encoded=data)
         self.export_task.signals.finished.connect(self.finish_export)
         self.update_availability()
-        self.statusBar().showMessage("正在以原始分辨率导出…")
+        self.clear_export_message()
         self.pool.start(self.export_task)
 
     def finish_export(self, revision, path, faces, error) -> None:
         self.export_task = None
         self.update_availability()
         if error:
+            self.export_message = "导出失败"
             QMessageBox.warning(self, "导出失败", error)
-            self.statusBar().showMessage("导出失败")
         else:
-            self.statusBar().showMessage(f"已导出 {path}", 9000)
+            self.export_message = f"已导出 {path}"
+            self.export_message_timer.start()
+        self.update_status()
+
+    def clear_export_message(self) -> None:
+        self.export_message_timer.stop()
+        self.export_message = ""
+        self.update_status()
+
+    def update_status(self) -> None:
+        if self.export_task is not None:
+            message = "正在导出图片…"
+        elif self.preview_pending:
+            message = "正在更新预览…"
+        elif self.preview_error:
+            message = f"预览失败：{self.preview_error}"
+        else:
+            message = self.export_message or "就绪"
+        self.statusBar().showMessage(message)
 
     def closeEvent(self, event) -> None:
         if self.export_task is not None:
-            self.statusBar().showMessage("正在导出，完成后即可关闭窗口。")
+            self.update_status()
             event.ignore()
             return
+        self.closing = True
         self.preview_timer.stop()
         self.pool.waitForDone()
         super().closeEvent(event)
