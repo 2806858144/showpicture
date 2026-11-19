@@ -1,0 +1,170 @@
+/* The Windows 11 style reads widget font sizes in points. */
+QWidget {
+    background: $surface;
+    color: $text;
+    font-family: "Microsoft YaHei UI", "Segoe UI";
+    font-size: 9.75pt;
+}
+QWidget#topBar, QWidget#topBar QLabel {
+    background: $toolbar;
+}
+QLabel#brand {
+    font-size: 12.75pt;
+    font-weight: 700;
+    color: $text;
+}
+QLabel#filename, QLabel#stageLabel, QLabel#fileInfo, QStatusBar {
+    color: $muted;
+}
+QPushButton, QComboBox, QLineEdit {
+    background: $control;
+    border: 1px solid $border;
+    border-radius: 4px;
+    padding: 6px 10px;
+    min-height: 19px;
+}
+QPushButton:hover, QComboBox:hover {
+    background: $hover;
+}
+QPushButton:focus, QComboBox:focus, QLineEdit:focus {
+    border-color: $accent;
+}
+QPushButton#primary {
+    background: $accent;
+    border-color: $accent;
+    color: $accent_text;
+    font-weight: 700;
+}
+QPushButton#primary:hover {
+    background: $accent_hover;
+}
+QPushButton:disabled, QPushButton#primary:disabled {
+    background: $disabled_surface;
+    border-color: $border;
+    color: $disabled_text;
+}
+QPushButton:pressed {
+    background: $pressed;
+}
+QPushButton#appearance::menu-indicator {
+    subcontrol-origin: padding;
+    subcontrol-position: center right;
+    width: 10px;
+    height: 6px;
+}
+QCheckBox::indicator:unchecked {
+    width: 14px;
+    height: 14px;
+    border: 1px solid $scroll_hover;
+    border-radius: 4px;
+    background: $control;
+}
+QMenu, QComboBox QAbstractItemView {
+    background: $toolbar;
+    border: 1px solid $border;
+    selection-background-color: $hover;
+    selection-color: $text;
+}
+QMenu {
+    padding: 4px;
+}
+QMenu::item {
+    padding: 6px 18px 6px 24px;
+    border-radius: 4px;
+}
+QMenu::item:selected {
+    background: $hover;
+}
+QToolTip {
+    color: $text;
+    background: $toolbar;
+    border: 1px solid $border;
+}
+QTabWidget::pane {
+    border: 1px solid $border;
+    top: -1px;
+}
+QTabBar::tab {
+    padding: 9px 11px;
+    color: $muted;
+    background: $toolbar;
+    border-bottom: 2px solid transparent;
+}
+QTabBar::tab:selected {
+    color: $accent_label;
+    border-bottom-color: $accent;
+}
+QScrollArea {
+    border: 0;
+}
+QScrollBar:vertical {
+    width: 16px;
+    margin: 2px 0;
+    background: $surface;
+}
+QScrollBar::handle:vertical {
+    min-height: 36px;
+    border: 3px solid $surface;
+    border-radius: 7px;
+    background: $scroll_thumb;
+}
+QScrollBar::handle:vertical:hover {
+    background: $scroll_hover;
+}
+QScrollBar::handle:vertical:pressed {
+    background: $accent;
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0;
+}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+    background: transparent;
+}
+QPushButton#parameterReset {
+    padding: 0;
+    min-height: 0;
+    border: 1px solid $track;
+    background: $control;
+    color: $accent_label;
+    font-size: 9pt;
+}
+QPushButton#parameterReset:hover {
+    background: $hover;
+    border-color: $accent;
+}
+QPushButton#parameterReset:pressed {
+    background: $pressed;
+}
+QPushButton#parameterReset:focus {
+    border-color: $accent;
+}
+QPushButton#parameterReset:disabled {
+    background: transparent;
+    border-color: $border;
+    color: $disabled_text;
+}
+QSlider {
+    background: transparent;
+}
+QSlider::groove:horizontal {
+    height: 4px;
+    background: $track;
+    border-radius: 2px;
+}
+QSlider::sub-page:horizontal {
+    background: $track_fill;
+    border-radius: 2px;
+}
+QSlider::add-page:horizontal {
+    background: $track;
+    border-radius: 2px;
+}
+QSlider::handle:horizontal {
+    width: 12px;
+    background: $accent;
+    border-radius: 6px;
+    margin: -4px 0;
+}
+QSlider::handle:horizontal:hover {
+    background: $accent_hover;
+}
