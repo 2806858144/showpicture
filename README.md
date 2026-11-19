@@ -10,7 +10,9 @@ ShowPicture 是参考修图软件（醒图，snapseed，泼辣修图等）实现
 
 ## 启动流程
 
-在 Windows 上安装 Python 3.12，然后在项目根目录打开 PowerShell。首次运行时，创建虚拟环境并安装依赖。
+在 Windows x64 上，当前依赖提供 CPython 3.11 至 3.14 的安装包。项目已在 Python 3.12 上验证运行，其余版本尚未实测。
+
+在项目根目录打开 PowerShell。首次运行时，使用符合上述范围的 Python 创建虚拟环境并安装依赖。
 
 ```powershell
 python -m venv .venv
