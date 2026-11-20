@@ -33,7 +33,10 @@ class RenderTask(QRunnable):
                 save_encoded(self.encoded, self.path)
                 output = self.path
             else:
-                result, faces = render_image(self.original, self.settings, preview=self.path is None and not self.full_preview)
+                result, faces = render_image(
+                    self.original, self.settings, preview=self.path is None and not self.full_preview,
+                    include_overlays=self.path is not None,
+                )
                 if self.path is None:
                     output = to_qimage(result), brightness_histogram(result)
                 else:

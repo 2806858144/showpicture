@@ -1,6 +1,8 @@
+from dataclasses import dataclass
+from math import ceil, cos, floor, radians, sin
+
 import cv2
 import numpy as np
-from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
@@ -39,6 +41,37 @@ def correct_geometry(image: np.ndarray, settings: Corrections) -> np.ndarray:
 
 def rotate_right_angles(image: np.ndarray, quarter_turns: int) -> np.ndarray:
     return np.rot90(image, -quarter_turns)
+
+
+def rotated_size(width: int, height: int, angle: float, *, crop_corners: bool = False) -> tuple[int, int]:
+    if angle % 90 == 0:
+        return (height, width) if angle % 180 else (width, height)
+    c, s = abs(cos(radians(angle))), abs(sin(radians(angle)))
+    if crop_corners:
+        # Fit a centered rectangle of the same aspect ratio inside the rotated photo.
+        # Measure from the outermost pixel centers to keep interpolation inside the photo.
+        if min(width, height) == 1:
+            return 1, 1
+        x, y = width - 1, height - 1
+        scale = min(x / (x * c + y * s), y / (x * s + y * c))
+        return floor(x * scale) + 1, floor(y * scale) + 1
+    return ceil(width * c + height * s), ceil(width * s + height * c)
+
+
+def rotation_matrix(width: int, height: int, angle: float, *, crop_corners: bool = False):
+    out_w, out_h = rotated_size(width, height, angle, crop_corners=crop_corners)
+    matrix = cv2.getRotationMatrix2D(((width - 1) / 2, (height - 1) / 2), -angle, 1)
+    matrix[:, 2] += ((out_w - width) / 2, (out_h - height) / 2)
+    return matrix, (out_w, out_h)
+
+
+def rotate_image(image: np.ndarray, angle: float, *, crop_corners: bool = False) -> np.ndarray:
+    if angle % 90 == 0:
+        return rotate_right_angles(image, int(angle // 90) % 4)
+    height, width = image.shape[:2]
+    matrix, size = rotation_matrix(width, height, angle, crop_corners=crop_corners)
+    border = cv2.BORDER_REPLICATE if crop_corners else cv2.BORDER_CONSTANT
+    return cv2.warpAffine(image, matrix, size, borderMode=border)
 
 
 def crop_bounds(width: int, height: int, box: tuple[float, float, float, float]) -> tuple[int, int, int, int]:

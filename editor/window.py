@@ -13,14 +13,16 @@ from PySide6.QtWidgets import (
 
 from fileio.images import load_image, to_array, to_qimage
 from geometry.crop_dialog import CropDialog
-from geometry.operations import Corrections, correct_geometry, crop_to_box, resize_for_preview, rotate_right_angles
+from geometry.operations import (
+    Corrections, correct_geometry, crop_to_box, resize_for_preview, rotate_right_angles, rotation_matrix,
+)
 from overlay.panel import OverlayPanel
 from tone.panel import TonePanel
 from tone.adjustments import auto_tone
 from tone.styles import LOOKS, ColorFeatures, match_style, record_style, restore_style
 from .preview import PreviewCanvas
 from .export_dialog import ExportDialog
-from .pipeline import FULL_FRAME, EditSettings
+from .pipeline import FULL_FRAME, EditSettings, output_size
 from .theme import STYLESHEET, THEMES
 from .widgets import DefaultSlider, DragScrollArea, ElidedLabel, SliderRow
 from .worker import RenderTask, brightness_histogram
@@ -122,6 +124,9 @@ class EditorWindow(QMainWindow):
         self.canvas = PreviewCanvas("拖入一张图片，或点击「打开图片」")
         self.canvas.resolution_changed.connect(self.schedule_preview)
         self.canvas.sampled.connect(self.sample_white_balance)
+        self.canvas.annotation_drag_started.connect(self.start_history_group)
+        self.canvas.annotation_moved.connect(self.move_annotation)
+        self.canvas.annotation_drag_finished.connect(self.end_history_group)
         view_bar = QHBoxLayout()
         view_bar.addWidget(self.stage_label, 1)
         self.fit_button = QPushButton("适应窗口")
@@ -147,6 +152,20 @@ class EditorWindow(QMainWindow):
             button = QPushButton(title)
             button.clicked.connect(lambda checked=False, delta=steps: self.rotate(delta))
             geometry_layout.addWidget(button)
+        self.rotation_input = QDoubleSpinBox()
+        self.rotation_input.setRange(-360, 360)
+        self.rotation_input.setDecimals(2)
+        self.rotation_input.setSingleStep(1)
+        self.rotation_input.setSuffix("°")
+        self.rotation_input.setKeyboardTracking(False)
+        self.rotation_input.setAccessibleName("旋转角度")
+        self.rotation_input.valueChanged.connect(self.schedule_preview)
+        geometry_layout.addWidget(QLabel("旋转角度（顺时针为正）"))
+        geometry_layout.addWidget(self.rotation_input)
+        self.crop_rotation_corners = QCheckBox("裁去旋转空角")
+        self.crop_rotation_corners.setToolTip("居中裁剪旋转后的画面，保留当前宽高比并去掉空角")
+        self.crop_rotation_corners.toggled.connect(self.schedule_preview)
+        geometry_layout.addWidget(self.crop_rotation_corners)
         self.flip_x = QCheckBox("水平镜像")
         self.flip_y = QCheckBox("垂直镜像")
         for checkbox in (self.flip_x, self.flip_y):
@@ -387,6 +406,8 @@ class EditorWindow(QMainWindow):
         self.restoring = True
         try:
             self.rotation, self.crop = edits.rotation, edits.crop
+            self.rotation_input.setValue((edits.rotation * 90 + edits.rotation_angle + 180) % 360 - 180)
+            self.crop_rotation_corners.setChecked(edits.crop_rotation_corners)
             self.angle.setValue(edits.geometry.angle)
             self.horizontal.slider.setValue(edits.geometry.horizontal)
             self.vertical.slider.setValue(edits.geometry.vertical)
@@ -410,7 +431,8 @@ class EditorWindow(QMainWindow):
         if previous is not None and previous != self.current_edits:
             self.record_edit(previous)
             self.update_availability()
-        if previous is not None and self.canvas.zoom is not None and not self.preview_pending:
+        if (previous is not None and self.canvas.zoom is not None and not self.preview_pending
+                and self.edited_preview.size() != self.canvas.source_size):
             self.start_preview(full=True)
 
     def record_edit(self, previous: EditSettings) -> None:
@@ -449,8 +471,8 @@ class EditorWindow(QMainWindow):
         rotated = rotate_right_angles(self.original, self.rotation)
         height, width = rotated.shape[:2]
         dialog = CropDialog(to_qimage(resize_for_preview(rotated)), self.crop, self, source_size=QSize(width, height))
-        if self.current_edits.geometry != Corrections():
-            dialog.setWindowTitle("裁剪原始画幅（裁剪后应用镜像、拉直与透视）")
+        if self.current_edits.geometry != Corrections() or self.current_edits.rotation_angle:
+            dialog.setWindowTitle("裁剪原始画幅（裁剪后应用构图调整）")
         dialog.canvas.colors = self.colors
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.crop = dialog.canvas.box
@@ -465,6 +487,8 @@ class EditorWindow(QMainWindow):
             text=self.text.settings(), watermark=self.watermark.settings(),
             geometry=Corrections(self.angle.value(), self.horizontal.slider.value(), self.vertical.slider.value(),
                                  self.flip_x.isChecked(), self.flip_y.isChecked()),
+            rotation_angle=round((self.rotation_input.value() - self.rotation * 90 + 180) % 360 - 180, 2),
+            crop_rotation_corners=self.crop_rotation_corners.isChecked(),
         )
 
     def update_grid(self):
@@ -546,7 +570,14 @@ class EditorWindow(QMainWindow):
             return
         image = self.analysis_image()
         h, w = image.shape[:2]
-        x, y = min(w - 1, int(u*w)), min(h - 1, int(v*h))
+        edits = self.current_edits
+        matrix, (out_w, out_h) = rotation_matrix(w, h, edits.rotation_angle, crop_corners=edits.crop_rotation_corners)
+        point = np.array([u * out_w - 0.5, v * out_h - 0.5])
+        source_x, source_y = matrix[:, :2].T @ (point - matrix[:, 2])
+        x, y = round(source_x), round(source_y)
+        if not (0 <= x < w and 0 <= y < h):
+            self.statusBar().showMessage("请在照片区域内取样", 2000)
+            return
         r, g, b = image[max(0,y-2):y+3, max(0,x-2):x+3].mean(axis=(0,1)) / 255
         tone = self.current_edits.tone
         gain = 2 ** (tone.exposure / 50 + tone.contrast / 75)
@@ -555,15 +586,24 @@ class EditorWindow(QMainWindow):
         self.picker.setChecked(False)
         self.apply_settings(replace(self.current_edits, tone=replace(tone, temperature=temperature, tint=tint)))
 
+    def move_annotation(self, index: int, u: float, v: float) -> None:
+        panel = (self.text, self.watermark)[index]
+        panel.set_position("自定义", (u, v))
+        self.schedule_preview()
+
     def schedule_preview(self) -> None:
         if self.original is None or self.restoring:
             return
         edits = self.settings()
+        self.canvas.set_annotations(edits.text, edits.watermark)
         if edits != self.current_edits:
+            previous = self.current_edits
             if self.gesture_start is None:
-                self.record_edit(self.current_edits)
+                self.record_edit(previous)
             self.current_edits = edits
             self.update_availability()
+            if replace(edits, text=previous.text, watermark=previous.watermark) == previous:
+                return
         self.revision += 1
         self.preview_pending = True
         self.preview_error = ""
@@ -585,7 +625,9 @@ class EditorWindow(QMainWindow):
         if self.closing:
             return
         same_frame = (task.original is self.original and task.settings.rotation == self.rotation
-                      and task.settings.crop == self.crop)
+                      and task.settings.crop == self.crop
+                      and task.settings.rotation_angle == self.current_edits.rotation_angle
+                      and task.settings.crop_rotation_corners == self.current_edits.crop_rotation_corners)
         if same_frame and not error:
             self.edited_preview, histogram = output
             self.tone.set_histogram(histogram)
@@ -607,12 +649,13 @@ class EditorWindow(QMainWindow):
             self.update_status()
 
     def show_image(self, compare: bool) -> None:
+        self.canvas.show_annotations = not compare
         image = self.original_preview if compare else self.edited_preview
         self.canvas.set_image(image)
         self.stage_label.setText("原图" if compare else "预览")
         if self.original is not None:
             height, width = self.original.shape[:2]
-            h, w = self.original.shape[:2] if compare else self.cropped_original().shape[:2]
+            w, h = (width, height) if compare else output_size(width, height, self.current_edits)
             self.canvas.source_size = QSize(w, h)
             if compare and self.canvas.zoom is not None:
                 self.canvas.set_image(to_qimage(self.original))
