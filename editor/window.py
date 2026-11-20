@@ -191,6 +191,10 @@ class EditorWindow(QMainWindow):
             pass
         self.feature_records = json.loads(self.preferences.value("colorFeatures/v2", "{}", type=str))
         self.saved_styles.update(self.feature_records)
+        self.delete_style_action = QAction("删除自定义调色风格…", self)
+        self.delete_style_action.triggered.connect(self.delete_style)
+        self.delete_style_action.setEnabled(bool(self.saved_styles))
+        edit_menu.addAction(self.delete_style_action)
         self.styles_menu.aboutToShow.connect(self.build_style_menu)
         self.picker = QPushButton("白平衡吸管")
         self.picker.setCheckable(True)
@@ -490,6 +494,31 @@ class EditorWindow(QMainWindow):
             if group:
                 self.styles_menu.addSeparator()
         self.styles_menu.addAction("记录当前调色特征…", self.save_style)
+        self.styles_menu.addAction(self.delete_style_action)
+
+    def delete_style(self):
+        if not self.saved_styles:
+            return
+        dialog = QInputDialog(self)
+        dialog.setWindowTitle("删除自定义调色风格")
+        dialog.setLabelText("选择要删除的风格")
+        dialog.setComboBoxItems(list(self.saved_styles))
+        dialog.setComboBoxEditable(False)
+        dialog.setOkButtonText("删除")
+        dialog.setCancelButtonText("取消")
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        name = dialog.textValue()
+        dialog.deleteLater()
+        if not accepted or name not in self.saved_styles:
+            return
+        for key in ("colorFeatures/v1", "colorFeatures/v2"):
+            records = json.loads(self.preferences.value(key, "{}", type=str))
+            if name in records:
+                del records[name]
+                self.preferences.setValue(key, json.dumps(records, ensure_ascii=False))
+        self.feature_records.pop(name, None)
+        del self.saved_styles[name]
+        self.delete_style_action.setEnabled(bool(self.saved_styles))
 
     def apply_style(self, target):
         image = self.analysis_image()
@@ -506,6 +535,7 @@ class EditorWindow(QMainWindow):
             return
         record = record_style(self.analysis_image(), self.current_edits.tone)
         self.saved_styles[name] = self.feature_records[name] = record
+        self.delete_style_action.setEnabled(True)
         self.preferences.setValue("colorFeatures/v2", json.dumps(self.feature_records, ensure_ascii=False))
 
     def sample_white_balance(self, u, v):
