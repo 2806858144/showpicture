@@ -1,22 +1,28 @@
 from collections import deque
+from dataclasses import replace
 from pathlib import Path
+import json
+import numpy as np
 
 from PySide6.QtCore import QEvent, QPropertyAnimation, QSettings, QSize, QThreadPool, QTimer, Qt
 from PySide6.QtGui import QAction, QActionGroup, QImage, QKeySequence
 from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
-    QPushButton, QSizePolicy, QSplitter, QStyle, QTabWidget, QToolButton, QVBoxLayout, QWidget,
+    QCheckBox, QDialog, QDoubleSpinBox, QFileDialog, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
+    QInputDialog, QMenu, QPushButton, QSizePolicy, QSplitter, QStyle, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
 from fileio.images import load_image, to_array, to_qimage
 from geometry.crop_dialog import CropDialog
-from geometry.operations import resize_for_preview, rotate_right_angles
+from geometry.operations import Corrections, correct_geometry, crop_to_box, resize_for_preview, rotate_right_angles
 from overlay.panel import OverlayPanel
 from tone.panel import TonePanel
+from tone.adjustments import auto_tone
+from tone.styles import LOOKS, ColorFeatures, match_style, record_style, restore_style
+from .preview import PreviewCanvas
 from .export_dialog import ExportDialog
 from .pipeline import FULL_FRAME, EditSettings
 from .theme import STYLESHEET, THEMES
-from .widgets import DefaultSlider, DragScrollArea, ElidedLabel, ImageCanvas, SliderRow
+from .widgets import DefaultSlider, DragScrollArea, ElidedLabel, SliderRow
 from .worker import RenderTask, brightness_histogram
 
 
@@ -46,7 +52,7 @@ class EditorWindow(QMainWindow):
         self.gesture_start = None
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(2)
-        self.preview_timer = QTimer(self, singleShot=True, interval=75)
+        self.preview_timer = QTimer(self, singleShot=True, interval=16)
         self.preview_timer.timeout.connect(self.start_preview)
         self.export_message_timer = QTimer(self, singleShot=True, interval=9000)
         self.export_message_timer.timeout.connect(self.clear_export_message)
@@ -116,8 +122,18 @@ class EditorWindow(QMainWindow):
         stage.setContentsMargins(0, 0, 0, 0)
         self.stage_label = QLabel("预览")
         self.stage_label.setObjectName("stageLabel")
-        self.canvas = ImageCanvas("拖入一张图片，或点击「打开图片」")
-        stage.addWidget(self.stage_label)
+        self.canvas = PreviewCanvas("拖入一张图片，或点击「打开图片」")
+        self.canvas.resolution_changed.connect(self.schedule_preview)
+        self.canvas.sampled.connect(self.sample_white_balance)
+        view_bar = QHBoxLayout()
+        view_bar.addWidget(self.stage_label, 1)
+        self.fit_button = QPushButton("适应窗口")
+        self.fit_button.clicked.connect(lambda: self.canvas.set_zoom(None))
+        self.pixel_button = QPushButton("100%")
+        self.pixel_button.clicked.connect(lambda: self.canvas.set_zoom(1.0))
+        view_bar.addWidget(self.fit_button)
+        view_bar.addWidget(self.pixel_button)
+        stage.addLayout(view_bar)
         stage.addWidget(self.canvas, 1)
         self.file_info = QLabel()
         self.file_info.setObjectName("fileInfo")
@@ -134,10 +150,59 @@ class EditorWindow(QMainWindow):
             button = QPushButton(title)
             button.clicked.connect(lambda checked=False, delta=steps: self.rotate(delta))
             geometry_layout.addWidget(button)
+        self.flip_x = QCheckBox("水平镜像")
+        self.flip_y = QCheckBox("垂直镜像")
+        for checkbox in (self.flip_x, self.flip_y):
+            geometry_layout.addWidget(checkbox)
+            checkbox.toggled.connect(self.schedule_preview)
+        self.angle = QDoubleSpinBox()
+        self.angle.setRange(-45, 45)
+        self.angle.setDecimals(1)
+        self.angle.setSingleStep(0.1)
+        self.angle.setSuffix("°")
+        self.angle.valueChanged.connect(self.schedule_preview)
+        geometry_layout.addWidget(QLabel("拉直角度"))
+        geometry_layout.addWidget(self.angle)
+        self.horizontal = SliderRow("水平透视", -100, 100)
+        self.vertical = SliderRow("垂直透视", -100, 100)
+        for row in (self.horizontal, self.vertical):
+            geometry_layout.addWidget(row)
+            row.slider.valueChanged.connect(self.schedule_preview)
+        self.grid = QCheckBox("显示构图参考线")
+        self.grid.toggled.connect(self.update_grid)
+        geometry_layout.addWidget(self.grid)
         geometry_layout.addStretch()
         self.add_panel(geometry, "构图")
 
         self.tone = TonePanel()
+        self.auto_button = QPushButton("自动调色")
+        self.auto_button.clicked.connect(self.apply_auto)
+        self.styles_button = QPushButton("一键调色风格")
+        self.styles_menu = QMenu(self.styles_button)
+        self.styles_button.setMenu(self.styles_menu)
+        self.saved_styles = {}
+        try:
+            records = json.loads(self.preferences.value("colorFeatures/v1", "{}", type=str))
+            for name, record in records.items():
+                features = ColorFeatures(**record)
+                if np.isfinite(features.vector()).all():
+                    self.saved_styles[name] = features
+        except (AttributeError, ValueError, TypeError):
+            pass
+        self.feature_records = json.loads(self.preferences.value("colorFeatures/v2", "{}", type=str))
+        self.saved_styles.update(self.feature_records)
+        self.delete_style_action = QAction("删除自定义调色风格…", self)
+        self.delete_style_action.triggered.connect(self.delete_style)
+        self.delete_style_action.setEnabled(bool(self.saved_styles))
+        edit_menu.addAction(self.delete_style_action)
+        self.styles_menu.aboutToShow.connect(self.build_style_menu)
+        self.picker = QPushButton("白平衡吸管")
+        self.picker.setCheckable(True)
+        self.picker.setToolTip("点击图片中本应为中性灰的区域")
+        self.picker.toggled.connect(self.toggle_picker)
+        self.tone.layout().insertWidget(0, self.picker)
+        self.tone.layout().insertWidget(0, self.auto_button)
+        self.tone.layout().insertWidget(1, self.styles_button)
         self.tone.changed.connect(self.schedule_preview)
         self.add_panel(self.tone, "调色")
         detail = QWidget()
@@ -199,6 +264,7 @@ class EditorWindow(QMainWindow):
         self.tab_animation.setEndValue(1.0)
         self.tab_animation.finished.connect(self.clear_tab_effect)
         self.tabs.currentChanged.connect(self.animate_tab)
+        self.tabs.currentChanged.connect(self.update_grid)
         self.update_availability()
         self.update_status()
 
@@ -249,6 +315,8 @@ class EditorWindow(QMainWindow):
 
     def update_availability(self) -> None:
         loaded = self.original is not None
+        self.fit_button.setEnabled(loaded)
+        self.pixel_button.setEnabled(loaded)
         self.tabs.setEnabled(loaded)
         self.compare.setEnabled(loaded)
         self.reset_action.setEnabled(loaded and self.current_edits != EditSettings())
@@ -292,6 +360,8 @@ class EditorWindow(QMainWindow):
             QMessageBox.warning(self, "打开失败", str(error))
             return
         self.original = original
+        self.canvas.zoom = None
+        self.picker.setChecked(False)
         self.source_path = Path(path)
         self.original_preview = thumbnail
         self.edited_preview = self.original_preview
@@ -314,6 +384,11 @@ class EditorWindow(QMainWindow):
         self.restoring = True
         try:
             self.rotation, self.crop = edits.rotation, edits.crop
+            self.angle.setValue(edits.geometry.angle)
+            self.horizontal.slider.setValue(edits.geometry.horizontal)
+            self.vertical.slider.setValue(edits.geometry.vertical)
+            self.flip_x.setChecked(edits.geometry.mirror_x)
+            self.flip_y.setChecked(edits.geometry.mirror_y)
             self.tone.set_settings(edits.tone)
             for row, value in zip(self.detail_controls, (edits.smooth, edits.sharpen, edits.dehaze, edits.beauty)):
                 row.slider.setValue(value)
@@ -332,6 +407,8 @@ class EditorWindow(QMainWindow):
         if previous is not None and previous != self.current_edits:
             self.record_edit(previous)
             self.update_availability()
+        if previous is not None and self.canvas.zoom is not None and not self.preview_pending:
+            self.start_preview(full=True)
 
     def record_edit(self, previous: EditSettings) -> None:
         self.history.append(previous)
@@ -359,12 +436,18 @@ class EditorWindow(QMainWindow):
             self.crop = (1 - bottom, left, 1 - top, right)
         else:
             self.crop = (top, 1 - right, bottom, 1 - left)
-        self.schedule_preview()
+        previous = self.current_edits.geometry
+        rotated_geometry = replace(previous, mirror_x=previous.mirror_y, mirror_y=previous.mirror_x,
+                                   horizontal=-steps * previous.vertical, vertical=steps * previous.horizontal)
+        self.apply_settings(replace(self.current_edits, rotation=self.rotation, crop=self.crop,
+                                    geometry=rotated_geometry))
 
     def edit_crop(self) -> None:
         rotated = rotate_right_angles(self.original, self.rotation)
         height, width = rotated.shape[:2]
         dialog = CropDialog(to_qimage(resize_for_preview(rotated)), self.crop, self, source_size=QSize(width, height))
+        if self.current_edits.geometry != Corrections():
+            dialog.setWindowTitle("裁剪原始画幅（裁剪后应用镜像、拉直与透视）")
         dialog.canvas.colors = self.colors
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.crop = dialog.canvas.box
@@ -377,7 +460,97 @@ class EditorWindow(QMainWindow):
             smooth=self.smooth.slider.value(), sharpen=self.sharpen.slider.value(),
             dehaze=self.dehaze.slider.value(), beauty=self.beauty.slider.value(),
             text=self.text.settings(), watermark=self.watermark.settings(),
+            geometry=Corrections(self.angle.value(), self.horizontal.slider.value(), self.vertical.slider.value(),
+                                 self.flip_x.isChecked(), self.flip_y.isChecked()),
         )
+
+    def update_grid(self):
+        self.canvas.grid = self.grid.isChecked() and self.tabs.currentIndex() == 0
+        if self.tabs.currentIndex() != 1:
+            self.picker.setChecked(False)
+        self.canvas.update()
+
+    def toggle_picker(self, enabled):
+        self.canvas.picking = enabled
+        self.canvas.setCursor(Qt.CursorShape.CrossCursor if enabled else Qt.CursorShape.ArrowCursor)
+        self.update_status()
+
+    def cropped_original(self):
+        return crop_to_box(rotate_right_angles(self.original, self.rotation), self.crop)
+
+    def analysis_image(self):
+        return correct_geometry(resize_for_preview(self.cropped_original(), 800), self.current_edits.geometry)
+
+    def apply_auto(self):
+        tone = auto_tone(self.analysis_image(), self.current_edits.tone)
+        self.apply_settings(replace(self.current_edits, tone=tone))
+
+    def build_style_menu(self):
+        self.styles_menu.clear()
+        for group in (LOOKS, self.saved_styles):
+            for name, features in group.items():
+                action = self.styles_menu.addAction(name)
+                action.triggered.connect(lambda checked=False, target=features: self.apply_style(target))
+            if group:
+                self.styles_menu.addSeparator()
+        self.styles_menu.addAction("记录当前调色特征…", self.save_style)
+        self.styles_menu.addAction(self.delete_style_action)
+
+    def delete_style(self):
+        if not self.saved_styles:
+            return
+        dialog = QInputDialog(self)
+        dialog.setWindowTitle("删除自定义调色风格")
+        dialog.setLabelText("选择要删除的风格")
+        dialog.setComboBoxItems(list(self.saved_styles))
+        dialog.setComboBoxEditable(False)
+        dialog.setOkButtonText("删除")
+        dialog.setCancelButtonText("取消")
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        name = dialog.textValue()
+        dialog.deleteLater()
+        if not accepted or name not in self.saved_styles:
+            return
+        for key in ("colorFeatures/v1", "colorFeatures/v2"):
+            records = json.loads(self.preferences.value(key, "{}", type=str))
+            if name in records:
+                del records[name]
+                self.preferences.setValue(key, json.dumps(records, ensure_ascii=False))
+        self.feature_records.pop(name, None)
+        del self.saved_styles[name]
+        self.delete_style_action.setEnabled(bool(self.saved_styles))
+
+    def apply_style(self, target):
+        image = self.analysis_image()
+        tone = match_style(image, target) if isinstance(target, ColorFeatures) else restore_style(image, target)
+        self.apply_settings(replace(self.current_edits, tone=tone))
+
+    def save_style(self):
+        name, accepted = QInputDialog.getText(self, "记录当前调色特征", "风格名称")
+        name = name.strip()
+        if not accepted or not name:
+            return
+        if name in LOOKS or name in self.saved_styles:
+            QMessageBox.information(self, "名称已使用", "请使用不同的风格名称。")
+            return
+        record = record_style(self.analysis_image(), self.current_edits.tone)
+        self.saved_styles[name] = self.feature_records[name] = record
+        self.delete_style_action.setEnabled(True)
+        self.preferences.setValue("colorFeatures/v2", json.dumps(self.feature_records, ensure_ascii=False))
+
+    def sample_white_balance(self, u, v):
+        if self.preview_pending or self.preview_error:
+            return
+        image = self.analysis_image()
+        h, w = image.shape[:2]
+        x, y = min(w - 1, int(u*w)), min(h - 1, int(v*h))
+        r, g, b = image[max(0,y-2):y+3, max(0,x-2):x+3].mean(axis=(0,1)) / 255
+        tone = self.current_edits.tone
+        gain = 2 ** (tone.exposure / 50 + tone.contrast / 75)
+        temperature = int(np.clip(round((b-r)*200*gain), -100, 100))
+        tint = int(np.clip(round((g-(r+b)/2)*250*gain), -100, 100))
+        self.picker.setChecked(False)
+        self.apply_settings(replace(self.current_edits, tone=replace(tone, temperature=temperature, tint=tint)))
 
     def schedule_preview(self) -> None:
         if self.original is None or self.restoring:
@@ -392,35 +565,43 @@ class EditorWindow(QMainWindow):
         self.preview_pending = True
         self.preview_error = ""
         self.clear_export_message()
-        self.preview_timer.start()
+        if self.preview_task is None and not self.preview_timer.isActive():
+            self.preview_timer.start()
 
-    def start_preview(self) -> None:
+    def start_preview(self, full=False) -> None:
         if self.preview_task is None and not self.closing:
-            self.preview_task = RenderTask(self.revision, self.original, self.current_edits)
+            self.preview_pending = True
+            self.preview_task = RenderTask(self.revision, self.original, self.current_edits,
+                                           full_preview=full)
             self.preview_task.signals.finished.connect(self.finish_preview)
             self.pool.start(self.preview_task)
 
     def finish_preview(self, revision, output, faces, error) -> None:
+        task = self.preview_task
         self.preview_task = None
         if self.closing:
             return
+        same_frame = (task.original is self.original and task.settings.rotation == self.rotation
+                      and task.settings.crop == self.crop)
+        if same_frame and not error:
+            self.edited_preview, histogram = output
+            self.tone.set_histogram(histogram)
+            self.show_image(self.compare.isDown())
+            if task.settings.beauty:
+                self.face_info.setText(f"检测到 {faces} 张人脸" if faces else "未检测到人脸")
+            else:
+                self.face_info.clear()
         if revision != self.revision:
-            if not self.preview_timer.isActive():
-                self.start_preview()
-            return
-        self.preview_pending = False
-        self.preview_error = error
-        self.update_status()
-        if error:
-            self.face_info.clear()
-            return
-        self.edited_preview, histogram = output
-        self.tone.set_histogram(histogram)
-        self.show_image(self.compare.isDown())
-        if self.beauty.slider.value():
-            self.face_info.setText(f"检测到 {faces} 张人脸" if faces else "未检测到人脸")
+            self.start_preview()
+        elif (not error and not task.full_preview and self.canvas.zoom is not None
+              and self.gesture_start is None and self.edited_preview.size() != self.canvas.source_size):
+            self.start_preview(full=True)
         else:
-            self.face_info.clear()
+            self.preview_pending = False
+            self.preview_error = error
+            if error:
+                self.face_info.clear()
+            self.update_status()
 
     def show_image(self, compare: bool) -> None:
         image = self.original_preview if compare else self.edited_preview
@@ -428,6 +609,10 @@ class EditorWindow(QMainWindow):
         self.stage_label.setText("原图" if compare else "预览")
         if self.original is not None:
             height, width = self.original.shape[:2]
+            h, w = self.original.shape[:2] if compare else self.cropped_original().shape[:2]
+            self.canvas.source_size = QSize(w, h)
+            if compare and self.canvas.zoom is not None:
+                self.canvas.set_image(to_qimage(self.original))
             self.file_info.setText(f"原图 {width} × {height}")
 
     def export_image(self) -> None:
@@ -492,6 +677,8 @@ class EditorWindow(QMainWindow):
             message = "正在更新预览…"
         elif self.preview_error:
             message = f"预览失败：{self.preview_error}"
+        elif self.canvas.picking:
+            message = "点击图片中的中性灰区域取样"
         else:
             message = self.export_message or "就绪"
         self.statusBar().showMessage(message)

@@ -27,10 +27,12 @@ python -m venv .venv
 
 ## 已实现功能
 
-- **构图**：裁剪和旋转图片。
-- **调色**：调整明暗和色彩，支持曲线、HSL 和直方图处理。
+- **构图**：支持裁剪、旋转、拉直、镜像和透视校正。
+- **调色**：支持自动调色、白平衡取样、分区明暗调整，以及曲线、HSL 和直方图处理。
 - **图像增强**：平滑、锐化、去雾，以及基于人脸检测的局部美颜。
 - **文字与水印**：在图片上添加文字和可见水印。
-- **预览与导出**：支持实时预览、原图对比，以及 PNG 和 JPEG 导出。
+- **预览与导出**：支持缩放与平移、原始像素预览、原图对比，以及 PNG 和 JPEG 导出。
+
+在「调色 → 一键调色风格」中可以选择内置效果，也可以记录自己的风格。新记录包含照片的明暗、色彩特征，以及已用调色工具在标准色卡上的颜色变化。在相同取样画面上切回风格可还原调色状态；换图时只用该风格涉及的工具匹配效果。内置目标由本项目设定，暗部和亮部参考了按直方图百分位分析色阶的方法。[Photoshop 自动校色说明](https://helpx.adobe.com/photoshop/desktop/adjust-color/color-corrections/apply-auto-tone-auto-contrast-and-auto-color.html)
 
 人脸检测使用随项目提供的 YuNet 模型。[模型来源](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) · [模型许可](portrait/YUNET-LICENSE.txt)
