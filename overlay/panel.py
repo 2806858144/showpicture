@@ -1,4 +1,4 @@
-from PySide6.QtCore import QRectF, QSize, Signal
+from PySide6.QtCore import QRectF, QSignalBlocker, QSize, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QColorDialog, QComboBox, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
@@ -12,6 +12,7 @@ class OverlayPanel(QWidget):
     def __init__(self, defaults: TextSettings, placeholder: str):
         super().__init__()
         self.color = defaults.color
+        self.custom_position = defaults.custom_position
         self.content = QLineEdit()
         self.content.setPlaceholderText(placeholder)
         self.content.setMaxLength(120)
@@ -24,7 +25,7 @@ class OverlayPanel(QWidget):
         self.update_color_button()
         self.color_button.clicked.connect(self.select_color)
         self.content.textChanged.connect(self.changed)
-        self.position.currentTextChanged.connect(self.changed)
+        self.position.currentTextChanged.connect(self.change_position)
         self.size.slider.valueChanged.connect(self.changed)
         self.opacity.slider.valueChanged.connect(self.changed)
 
@@ -64,13 +65,31 @@ class OverlayPanel(QWidget):
     def settings(self) -> TextSettings:
         return TextSettings(
             self.content.text(), self.position.currentText(), self.size.slider.value(),
-            self.opacity.slider.value(), self.color,
+            self.opacity.slider.value(), self.color, self.custom_position,
         )
+
+    def change_position(self, position):
+        if position != "自定义":
+            self.set_position(position, None)
+        self.changed.emit()
+
+    def set_position(self, position, coordinates):
+        self.custom_position = coordinates
+        with QSignalBlocker(self.position):
+            custom_index = self.position.findText("自定义")
+            if coordinates is not None:
+                if custom_index < 0:
+                    self.position.addItem("自定义")
+                self.position.setCurrentText("自定义")
+            else:
+                self.position.setCurrentText(position)
+                if custom_index >= 0:
+                    self.position.removeItem(custom_index)
 
     def set_settings(self, settings: TextSettings) -> None:
         if self.content.text() != settings.content:
             self.content.setText(settings.content)
-        self.position.setCurrentText(settings.position)
+        self.set_position(settings.position, settings.custom_position)
         self.size.slider.setValue(settings.size)
         self.opacity.slider.setValue(settings.opacity)
         self.color = settings.color

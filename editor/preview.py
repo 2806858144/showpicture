@@ -1,5 +1,7 @@
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPen
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
+
+from overlay.annotations import annotation_layout, paint_annotation
 
 from .widgets import ImageCanvas
 
@@ -7,6 +9,9 @@ from .widgets import ImageCanvas
 class PreviewCanvas(ImageCanvas):
     resolution_changed = Signal()
     sampled = Signal(float, float)
+    annotation_drag_started = Signal()
+    annotation_moved = Signal(int, float, float)
+    annotation_drag_finished = Signal()
 
     def __init__(self, placeholder):
         super().__init__(placeholder)
@@ -16,7 +21,40 @@ class PreviewCanvas(ImageCanvas):
         self.drag = None
         self.picking = False
         self.grid = False
-        self.setToolTip("滚轮缩放，双击切换适应窗口和 100%，放大后可拖动")
+        self.annotations = ()
+        self.show_annotations = True
+        self.annotation_drag = None
+        self.setMouseTracking(True)
+        self.setToolTip("拖动文字或水印调整位置。滚轮缩放，双击切换适应窗口和 100%。")
+
+    def set_annotations(self, *annotations):
+        self.annotations = annotations
+        self.update()
+
+    def annotation_layouts(self):
+        if self.show_annotations and not self.source_size.isEmpty():
+            for index, settings in enumerate(self.annotations):
+                if settings.content.strip():
+                    yield index, settings, annotation_layout(
+                        settings, self.source_size.width(), self.source_size.height()
+                    )
+
+    def image_point(self, position, area):
+        point = position - area.topLeft()
+        return QPointF(point.x() * self.source_size.width() / area.width(),
+                       point.y() * self.source_size.height() / area.height())
+
+    def annotation_at(self, position, area):
+        if not area.contains(position) or area.isEmpty():
+            return None
+        point = self.image_point(position, area)
+        pad_x = 4 * self.source_size.width() / area.width()
+        pad_y = 4 * self.source_size.height() / area.height()
+        for index, _, layout in reversed(list(self.annotation_layouts())):
+            box = layout[2]
+            if box.adjusted(-pad_x, -pad_y, pad_x, pad_y).contains(point):
+                return index, point - box.topLeft()
+        return None
 
     def image_rect(self):
         if self.zoom is None or self.source_size.isEmpty():
@@ -68,29 +106,63 @@ class PreviewCanvas(ImageCanvas):
         if self.picking:
             p = event.position() - area.topLeft()
             self.sampled.emit(p.x() / area.width(), p.y() / area.height())
+            return
+        self.annotation_drag = self.annotation_at(event.position(), area)
+        if self.annotation_drag is not None:
+            self.annotation_drag_started.emit()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
         elif self.zoom is not None:
             self.drag = event.position()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
 
     def mouseDoubleClickEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and not self.picking:
+        if event.button() == Qt.MouseButton.LeftButton and not self.picking and self.annotation_drag is None:
             if self.image_rect().contains(event.position()):
                 self.set_zoom(1.0 if self.zoom is None else None, event.position())
 
     def mouseMoveEvent(self, event):
-        if self.drag is not None:
+        if self.annotation_drag is not None:
+            index, grab_offset = self.annotation_drag
+            area = self.image_rect()
+            if area.isEmpty():
+                return
+            point = self.image_point(event.position(), area) - grab_offset
+            settings = self.annotations[index]
+            space = annotation_layout(settings, self.source_size.width(), self.source_size.height())[3]
+            u = max(0, min(1, point.x() / space.x())) if space.x() else 0
+            v = max(0, min(1, point.y() / space.y())) if space.y() else 0
+            self.annotation_moved.emit(index, u, v)
+        elif self.drag is not None:
             self.offset = self.image_rect().center() - QRectF(self.rect()).center() + event.position() - self.drag
             self.drag = event.position()
             self.update()
+        elif not self.picking:
+            if self.annotation_at(event.position(), self.image_rect()) is not None:
+                self.setCursor(Qt.CursorShape.OpenHandCursor)
+            else:
+                self.unsetCursor()
 
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.end_annotation_drag()
         if self.drag is not None:
             self.drag = None
             self.unsetCursor()
 
+    def event(self, event):
+        if event.type() == QEvent.Type.UngrabMouse:
+            self.end_annotation_drag()
+        return super().event(event)
+
+    def end_annotation_drag(self):
+        if self.annotation_drag is not None:
+            self.annotation_drag = None
+            self.unsetCursor()
+            self.annotation_drag_finished.emit()
+
     def paint_overlay(self, painter):
+        area = self.image_rect()
         if self.grid:
-            area = self.image_rect()
             for color, width in ((QColor(0, 0, 0, 100), 2), (QColor(255, 255, 255, 180), 1)):
                 painter.setPen(QPen(color, width))
                 for fraction in (1/3, 2/3):
@@ -98,3 +170,12 @@ class PreviewCanvas(ImageCanvas):
                     y = area.top() + area.height() * fraction
                     painter.drawLine(QPointF(x, area.top()), QPointF(x, area.bottom()))
                     painter.drawLine(QPointF(area.left(), y), QPointF(area.right(), y))
+        if not self.source_size.isEmpty() and self.show_annotations:
+            painter.save()
+            painter.setClipRect(area)
+            painter.translate(area.topLeft())
+            painter.scale(area.width() / self.source_size.width(), area.height() / self.source_size.height())
+            painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+            for _, settings, layout in self.annotation_layouts():
+                paint_annotation(painter, settings, layout)
+            painter.restore()

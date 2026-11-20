@@ -4,7 +4,7 @@ from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QSpinBox, QVBoxLayout,
 )
 
-from geometry.operations import crop_bounds
+from .pipeline import output_size
 from .worker import ExportPreviewTask
 
 
@@ -34,13 +34,11 @@ class ExportDialog(QDialog):
         self.preview.setMinimumSize(QSize(unit * 24, unit * 13))
         self.size_label = QLabel("正在计算…")
         height, width = original.shape[:2]
-        if settings.rotation % 2:
-            width, height = height, width
-        x1, y1, x2, y2 = crop_bounds(width, height, settings.crop)
+        width, height = output_size(width, height, settings)
         options = QFormLayout()
         options.addRow("文件格式", self.format)
         options.addRow("JPEG 质量", self.quality)
-        options.addRow("输出尺寸", QLabel(f"{x2 - x1} × {y2 - y1} 像素"))
+        options.addRow("输出尺寸", QLabel(f"{width} × {height} 像素"))
         options.addRow("文件大小", self.size_label)
 
         buttons = QDialogButtonBox()
