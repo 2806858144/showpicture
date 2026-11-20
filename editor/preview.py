@@ -16,6 +16,7 @@ class PreviewCanvas(ImageCanvas):
         self.drag = None
         self.picking = False
         self.grid = False
+        self.setToolTip("滚轮缩放，双击切换适应窗口和 100%，放大后可拖动")
 
     def image_rect(self):
         if self.zoom is None or self.source_size.isEmpty():
@@ -70,6 +71,11 @@ class PreviewCanvas(ImageCanvas):
         elif self.zoom is not None:
             self.drag = event.position()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and not self.picking:
+            if self.image_rect().contains(event.position()):
+                self.set_zoom(1.0 if self.zoom is None else None, event.position())
 
     def mouseMoveEvent(self, event):
         if self.drag is not None:
