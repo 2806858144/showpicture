@@ -1,4 +1,4 @@
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSlider, QStyle,
@@ -71,6 +71,54 @@ class ImageCanvas(QWidget):
         painter.setPen(QColor(self.colors["muted"]))
         painter.drawText(QRectF(0, center.y() + unit / 2, self.width(), unit * 2),
                          Qt.AlignmentFlag.AlignCenter, self.placeholder)
+
+
+class PreviewCanvas(ImageCanvas):
+    toggle_zoom = Signal()
+
+    def __init__(self, placeholder: str):
+        super().__init__(placeholder)
+        self.factor = 1
+        self.offset = QPointF()
+        self.drag_position = None
+        self.setToolTip("双击切换放大和适应窗口，放大后可拖动查看细节")
+
+    def set_zoom(self, factor: int):
+        self.factor = factor
+        self.offset = QPointF()
+        self.drag_position = None
+        self.setCursor(Qt.CursorShape.OpenHandCursor if factor > 1 else Qt.CursorShape.ArrowCursor)
+        self.update()
+
+    def image_rect(self) -> QRectF:
+        rect = super().image_rect()
+        center = rect.center()
+        rect.setSize(rect.size() * self.factor)
+        dx = max(0, (rect.width() - self.width()) / 2)
+        dy = max(0, (rect.height() - self.height()) / 2)
+        self.offset = QPointF(max(-dx, min(dx, self.offset.x())), max(-dy, min(dy, self.offset.y())))
+        rect.moveCenter(center + self.offset)
+        return rect
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and not self.image.isNull():
+            self.toggle_zoom.emit()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.factor > 1:
+            self.drag_position = event.position()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+
+    def mouseMoveEvent(self, event):
+        if self.drag_position is not None:
+            self.offset += event.position() - self.drag_position
+            self.drag_position = event.position()
+            self.update()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.drag_position is not None:
+            self.drag_position = None
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
 
 
 class ResetButton(QPushButton):

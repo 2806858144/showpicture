@@ -2,9 +2,9 @@ from collections import deque
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPropertyAnimation, QSettings, QSize, QThreadPool, QTimer, Qt
-from PySide6.QtGui import QAction, QActionGroup, QImage, QKeySequence
+from PySide6.QtGui import QImage, QKeySequence
 from PySide6.QtWidgets import (
-    QDialog, QFileDialog, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
+    QComboBox, QDialog, QFileDialog, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
     QPushButton, QSizePolicy, QSplitter, QStyle, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -16,7 +16,7 @@ from tone.panel import TonePanel
 from .export_dialog import ExportDialog
 from .pipeline import FULL_FRAME, EditSettings
 from .theme import STYLESHEET, THEMES
-from .widgets import DefaultSlider, DragScrollArea, ElidedLabel, ImageCanvas, SliderRow
+from .widgets import DefaultSlider, DragScrollArea, ElidedLabel, PreviewCanvas, SliderRow
 from .worker import RenderTask, brightness_histogram
 
 
@@ -89,16 +89,13 @@ class EditorWindow(QMainWindow):
         self.redo_action.setShortcut(QKeySequence("Ctrl+Shift+Z"))
         edit_menu.addSeparator()
         self.reset_action = edit_menu.addAction("重置编辑", self.reset_edits)
-        theme_menu = self.menuBar().addMenu("外观")
-        theme_group = QActionGroup(theme_menu)
-        self.theme_actions = {}
-        for name, label in (("light", "浅色"), ("dark", "深色")):
-            action = theme_menu.addAction(label)
-            action.setCheckable(True)
-            action.setData(name)
-            theme_group.addAction(action)
-            self.theme_actions[name] = action
-        theme_group.triggered.connect(self.change_theme)
+        self.theme_button = QPushButton()
+        self.theme_button.setObjectName("themeToggle")
+        self.theme_button.clicked.connect(self.toggle_theme)
+        self.theme_corner = QWidget(self.menuBar())
+        self.theme_layout = QHBoxLayout(self.theme_corner)
+        self.theme_layout.addWidget(self.theme_button)
+        self.menuBar().setCornerWidget(self.theme_corner, Qt.Corner.TopRightCorner)
         self.export_button = QPushButton("导出")
         self.export_button.setObjectName("primary")
         self.export_button.clicked.connect(self.export_image)
@@ -116,12 +113,21 @@ class EditorWindow(QMainWindow):
         stage.setContentsMargins(0, 0, 0, 0)
         self.stage_label = QLabel("预览")
         self.stage_label.setObjectName("stageLabel")
-        self.canvas = ImageCanvas("拖入一张图片，或点击「打开图片」")
+        self.canvas = PreviewCanvas("拖入一张图片，或点击「打开图片」")
         stage.addWidget(self.stage_label)
         stage.addWidget(self.canvas, 1)
         self.file_info = QLabel()
         self.file_info.setObjectName("fileInfo")
-        stage.addWidget(self.file_info)
+        view_bar = QHBoxLayout()
+        view_bar.addWidget(self.file_info, 1)
+        self.zoom = QComboBox()
+        self.zoom.setAccessibleName("预览放大倍数")
+        for label, factor in (("适应窗口", 1), ("放大 2×", 2), ("放大 4×", 4)):
+            self.zoom.addItem(label, factor)
+        self.zoom.currentIndexChanged.connect(lambda: self.canvas.set_zoom(self.zoom.currentData()))
+        self.canvas.toggle_zoom.connect(lambda: self.zoom.setCurrentIndex(1 if self.zoom.currentIndex() == 0 else 0))
+        view_bar.addWidget(self.zoom)
+        stage.addLayout(view_bar)
         self.body.addWidget(stage_widget)
 
         self.tabs = QTabWidget()
@@ -223,16 +229,21 @@ class EditorWindow(QMainWindow):
         self.tab_animation.setTargetObject(effect)
         self.tab_animation.start()
 
-    def change_theme(self, action: QAction) -> None:
-        name = action.data()
+    def toggle_theme(self) -> None:
+        name = "light" if self.theme_name == "dark" else "dark"
         self.set_theme(name)
         self.preferences.setValue("theme", name)
 
     def set_theme(self, name: str) -> None:
-        name = name if name in THEMES else "dark"
+        self.theme_name = name if name in THEMES else "dark"
+        name = self.theme_name
+        light = name == "light"
+        self.theme_button.setText("☀️" if light else "🌙")
+        hint = "当前浅色，切换到深色" if light else "当前深色，切换到浅色"
+        self.theme_button.setAccessibleName(hint)
+        self.theme_button.setToolTip(hint)
         self.colors = THEMES[name]
         self.setStyleSheet(STYLESHEET.substitute(self.colors))
-        self.theme_actions[name].setChecked(True)
         for widget in (self.canvas, self.tone.curve, *self.sliders):
             widget.colors = self.colors
             widget.update()
@@ -244,11 +255,13 @@ class EditorWindow(QMainWindow):
             self.body.setHandleWidth(unit)
             self.body.setContentsMargins(unit, unit // 2, unit, 0)
             self.bar_layout.setContentsMargins(unit, unit // 2, unit, unit // 2)
+            self.theme_layout.setContentsMargins(0, 0, unit, 0)
             self.body.setSizes([unit * 44, unit * 19])
         self.filename.update_text()
 
     def update_availability(self) -> None:
         loaded = self.original is not None
+        self.zoom.setEnabled(loaded)
         self.tabs.setEnabled(loaded)
         self.compare.setEnabled(loaded)
         self.reset_action.setEnabled(loaded and self.current_edits != EditSettings())
@@ -291,6 +304,7 @@ class EditorWindow(QMainWindow):
         except (OSError, ValueError) as error:
             QMessageBox.warning(self, "打开失败", str(error))
             return
+        self.zoom.setCurrentIndex(0)
         self.original = original
         self.source_path = Path(path)
         self.original_preview = thumbnail
