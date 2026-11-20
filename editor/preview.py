@@ -1,7 +1,10 @@
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from dataclasses import replace
 
-from overlay.annotations import annotation_layout, paint_annotation
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPen
+from PySide6.QtWidgets import QPlainTextEdit
+
+from overlay.annotations import TEXT_MAX_SIZE, WATERMARK_MAX_SIZE, annotation_layout, paint_annotation
 
 from .widgets import ImageCanvas
 
@@ -12,6 +15,12 @@ class PreviewCanvas(ImageCanvas):
     annotation_drag_started = Signal()
     annotation_moved = Signal(int, float, float)
     annotation_drag_finished = Signal()
+    annotation_edit_requested = Signal(int)
+    annotation_resized = Signal(int, int, float, float)
+    annotation_selected = Signal(int)
+    inline_changed = Signal(str)
+    inline_started = Signal()
+    inline_finished = Signal()
 
     def __init__(self, placeholder):
         super().__init__(placeholder)
@@ -24,16 +33,130 @@ class PreviewCanvas(ImageCanvas):
         self.annotations = ()
         self.show_annotations = True
         self.annotation_drag = None
+        self.annotation_resize = None
+        self.selected_annotation = None
+        self.inline_index = None
+        self.inline_original = ""
+        self.inline_editor = QPlainTextEdit(self)
+        self.inline_editor.setObjectName("canvasTextInput")
+        self.inline_editor.setAccessibleName("画布文字输入")
+        self.inline_editor.setPlaceholderText("输入文字")
+        self.inline_editor.setTabChangesFocus(True)
+        self.inline_editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.inline_editor.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.inline_editor.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.inline_editor.document().setDocumentMargin(0)
+        self.inline_editor.installEventFilter(self)
+        self.inline_editor.textChanged.connect(self.emit_inline_text)
+        self.inline_editor.hide()
         self.setMouseTracking(True)
-        self.setToolTip("拖动文字或水印调整位置。滚轮缩放，双击切换适应窗口和 100%。")
+        self.setToolTip("拖动内容调整位置，拖动选框角点调整字号。滚轮缩放画布。")
 
     def set_annotations(self, *annotations):
         self.annotations = annotations
+        if self.selected_annotation is not None and self.selected_annotation >= len(annotations):
+            self.select_annotation(None)
+        self.sync_inline()
         self.update()
+
+    def select_annotation(self, index):
+        if index != self.selected_annotation:
+            self.selected_annotation = index
+            self.update()
+
+    def display_annotation(self, index):
+        settings = self.annotations[index]
+        if index < len(self.annotations) - 1 and not settings.content.strip():
+            return replace(settings, content="输入文字", opacity=min(settings.opacity, 60))
+        return settings
+
+    def begin_inline(self, index):
+        self.finish_inline()
+        self.select_annotation(index)
+        self.inline_original = self.annotations[index].content
+        self.inline_editor.setPlainText(self.inline_original)
+        self.inline_index = index
+        self.sync_inline()
+        self.inline_started.emit()
+        self.inline_editor.show()
+        self.inline_editor.setFocus()
+        cursor = self.inline_editor.textCursor()
+        cursor.movePosition(cursor.MoveOperation.End)
+        self.inline_editor.setTextCursor(cursor)
+        self.update()
+
+    def emit_inline_text(self):
+        if self.inline_index is not None:
+            text = self.inline_editor.toPlainText()
+            if len(text) > 120:
+                self.inline_editor.setPlainText(text[:120])
+                cursor = self.inline_editor.textCursor()
+                cursor.movePosition(cursor.MoveOperation.End)
+                self.inline_editor.setTextCursor(cursor)
+            else:
+                self.inline_changed.emit(text)
+
+    def sync_inline(self):
+        if self.inline_index is None or self.inline_index >= len(self.annotations):
+            return
+        area = self.image_rect()
+        if area.isEmpty() or self.source_size.isEmpty():
+            return
+        settings = self.display_annotation(self.inline_index)
+        font, lines, box, *_ = annotation_layout(settings, self.source_size.width(), self.source_size.height())
+        frame = self.selection_frame(box, area)
+        if frame.isEmpty():
+            return
+        visible = area.intersected(QRectF(self.rect())).adjusted(2, 2, -2, -2)
+        if visible.isEmpty():
+            return
+        sx = area.width() / self.source_size.width()
+        sy = area.height() / self.source_size.height()
+        font.setPixelSize(max(1, round(font.pixelSize() * sy)))
+        document = self.inline_editor.document()
+        if document.defaultFont() != font:
+            document.setDefaultFont(font)
+        metrics = QFontMetricsF(font)
+        x0 = area.left() + min(point.x() for point, _ in lines) * sx
+        y0 = area.top() + lines[0][0].y() * sy - metrics.ascent()
+        width = min(visible.width(), max(16, *(metrics.horizontalAdvance(line) + 8 for _, line in lines)))
+        height = min(visible.height(), max(frame.height(), metrics.height() + 3))
+        x = max(visible.left(), min(visible.right() - width, x0))
+        y = max(visible.top(), min(visible.bottom() - height, y0))
+        self.inline_editor.setGeometry(QRectF(x, y, width, height).toAlignedRect())
+
+    def finish_inline(self, *, cancel=False):
+        if self.inline_index is None:
+            return
+        self.inline_index = None
+        if cancel:
+            self.inline_changed.emit(self.inline_original)
+        self.inline_editor.hide()
+        self.inline_finished.emit()
+        self.update()
+
+    def eventFilter(self, watched, event):
+        if watched is self.inline_editor and self.inline_index is not None:
+            if event.type() == QEvent.Type.FocusOut:
+                if event.reason() not in (Qt.FocusReason.ActiveWindowFocusReason, Qt.FocusReason.PopupFocusReason):
+                    self.finish_inline()
+            elif event.type() == QEvent.Type.KeyPress:
+                if event.key() == Qt.Key.Key_Escape:
+                    self.finish_inline(cancel=True)
+                    return True
+                if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                    self.finish_inline()
+                    return True
+        return super().eventFilter(watched, event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.sync_inline()
 
     def annotation_layouts(self):
         if self.show_annotations and not self.source_size.isEmpty():
-            for index, settings in enumerate(self.annotations):
+            for index in range(len(self.annotations)):
+                settings = self.display_annotation(index)
                 if settings.content.strip():
                     yield index, settings, annotation_layout(
                         settings, self.source_size.width(), self.source_size.height()
@@ -55,6 +178,57 @@ class PreviewCanvas(ImageCanvas):
             if box.adjusted(-pad_x, -pad_y, pad_x, pad_y).contains(point):
                 return index, point - box.topLeft()
         return None
+
+    def selection_frame(self, box, area):
+        sx = area.width() / self.source_size.width()
+        sy = area.height() / self.source_size.height()
+        frame = QRectF(area.x() + box.x() * sx, area.y() + box.y() * sy,
+                       box.width() * sx, box.height() * sy)
+        return frame.adjusted(-4, -4, 4, 4).intersected(area.adjusted(1, 1, -1, -1))
+
+    def corner_at(self, position, area):
+        for index, settings, layout in self.annotation_layouts():
+            if index != self.selected_annotation:
+                continue
+            box = layout[2]
+            frame = self.selection_frame(box, area)
+            if frame.isEmpty():
+                return None
+            for corner, point in enumerate((frame.topLeft(), frame.topRight(), frame.bottomLeft(), frame.bottomRight())):
+                if (point - position).manhattanLength() <= 9:
+                    return index, settings.size, box, corner
+        return None
+
+    @staticmethod
+    def resize_cursor(corner):
+        return Qt.CursorShape.SizeFDiagCursor if corner in (0, 3) else Qt.CursorShape.SizeBDiagCursor
+
+    def resize_annotation(self, position):
+        index, start_size, box, corner, press = self.annotation_resize
+        area = self.image_rect()
+        if area.isEmpty():
+            return
+        pin_right, pin_bottom = not (corner & 1), not (corner & 2)
+        diagonal = QPointF(-box.width() if pin_right else box.width(),
+                           -box.height() if pin_bottom else box.height())
+        delta = self.image_point(position, area) - press
+        distance = QPointF.dotProduct(diagonal, diagonal)
+        if not distance:
+            return
+        fraction = 1 + QPointF.dotProduct(delta, diagonal) / distance
+        maximum = WATERMARK_MAX_SIZE if index == len(self.annotations) - 1 else TEXT_MAX_SIZE
+        size = max(1, min(maximum, round(start_size * fraction)))
+        settings = self.display_annotation(index)
+        if size == settings.size:
+            return
+        resized, space = annotation_layout(
+            replace(settings, size=size), self.source_size.width(), self.source_size.height()
+        )[2:4]
+        x = box.right() - resized.width() if pin_right else box.left()
+        y = box.bottom() - resized.height() if pin_bottom else box.top()
+        u = max(0, min(1, x / space.x())) if space.x() else 0
+        v = max(0, min(1, y / space.y())) if space.y() else 0
+        self.annotation_resized.emit(index, size, u, v)
 
     def image_rect(self):
         if self.zoom is None or self.source_size.isEmpty():
@@ -84,6 +258,7 @@ class PreviewCanvas(ImageCanvas):
             ratio = self.image_rect().width() / old.width()
             self.offset = anchor - center - (anchor - old.center()) * ratio
         self.update()
+        self.sync_inline()
         if full != (value is not None):
             self.resolution_changed.emit()
 
@@ -101,33 +276,56 @@ class PreviewCanvas(ImageCanvas):
 
     def mousePressEvent(self, event):
         area = self.image_rect()
-        if event.button() != Qt.MouseButton.LeftButton or not area.contains(event.position()):
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        self.finish_inline()
+        if not area.contains(event.position()):
+            self.select_annotation(None)
             return
         if self.picking:
             p = event.position() - area.topLeft()
             self.sampled.emit(p.x() / area.width(), p.y() / area.height())
             return
+        corner = self.corner_at(event.position(), area)
+        if corner is not None:
+            self.annotation_resize = (*corner, self.image_point(event.position(), area))
+            self.annotation_drag_started.emit()
+            self.setCursor(self.resize_cursor(corner[-1]))
+            return
         self.annotation_drag = self.annotation_at(event.position(), area)
         if self.annotation_drag is not None:
+            self.select_annotation(self.annotation_drag[0])
+            self.annotation_selected.emit(self.annotation_drag[0])
             self.annotation_drag_started.emit()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
         elif self.zoom is not None:
+            self.select_annotation(None)
             self.drag = event.position()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        else:
+            self.select_annotation(None)
 
     def mouseDoubleClickEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and not self.picking and self.annotation_drag is None:
-            if self.image_rect().contains(event.position()):
+        area = self.image_rect()
+        if event.button() == Qt.MouseButton.LeftButton and not self.picking and area.contains(event.position()):
+            if self.corner_at(event.position(), area) is not None:
+                return
+            hit = self.annotation_at(event.position(), area)
+            if hit is not None:
+                self.annotation_edit_requested.emit(hit[0])
+            else:
                 self.set_zoom(1.0 if self.zoom is None else None, event.position())
 
     def mouseMoveEvent(self, event):
-        if self.annotation_drag is not None:
+        if self.annotation_resize is not None:
+            self.resize_annotation(event.position())
+        elif self.annotation_drag is not None:
             index, grab_offset = self.annotation_drag
             area = self.image_rect()
             if area.isEmpty():
                 return
             point = self.image_point(event.position(), area) - grab_offset
-            settings = self.annotations[index]
+            settings = self.display_annotation(index)
             space = annotation_layout(settings, self.source_size.width(), self.source_size.height())[3]
             u = max(0, min(1, point.x() / space.x())) if space.x() else 0
             v = max(0, min(1, point.y() / space.y())) if space.y() else 0
@@ -137,7 +335,11 @@ class PreviewCanvas(ImageCanvas):
             self.drag = event.position()
             self.update()
         elif not self.picking:
-            if self.annotation_at(event.position(), self.image_rect()) is not None:
+            area = self.image_rect()
+            corner = self.corner_at(event.position(), area)
+            if corner is not None:
+                self.setCursor(self.resize_cursor(corner[-1]))
+            elif self.annotation_at(event.position(), area) is not None:
                 self.setCursor(Qt.CursorShape.OpenHandCursor)
             else:
                 self.unsetCursor()
@@ -155,8 +357,9 @@ class PreviewCanvas(ImageCanvas):
         return super().event(event)
 
     def end_annotation_drag(self):
-        if self.annotation_drag is not None:
+        if self.annotation_drag is not None or self.annotation_resize is not None:
             self.annotation_drag = None
+            self.annotation_resize = None
             self.unsetCursor()
             self.annotation_drag_finished.emit()
 
@@ -176,6 +379,21 @@ class PreviewCanvas(ImageCanvas):
             painter.translate(area.topLeft())
             painter.scale(area.width() / self.source_size.width(), area.height() / self.source_size.height())
             painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-            for _, settings, layout in self.annotation_layouts():
-                paint_annotation(painter, settings, layout)
+            selection = None
+            for index, settings, layout in self.annotation_layouts():
+                paint_annotation(painter, settings, layout, show_text=index != self.inline_index)
+                if index == self.selected_annotation:
+                    selection = layout[2]
             painter.restore()
+
+            if selection is not None:
+                frame = self.selection_frame(selection, area)
+                if not frame.isEmpty():
+                    painter.save()
+                    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                    painter.setPen(QPen(QColor(self.colors["accent"]), 1.5))
+                    painter.drawRect(frame)
+                    painter.setBrush(QColor(self.colors["canvas"]))
+                    for corner in (frame.topLeft(), frame.topRight(), frame.bottomLeft(), frame.bottomRight()):
+                        painter.drawEllipse(corner, 4, 4)
+                    painter.restore()

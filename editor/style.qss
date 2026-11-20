@@ -34,6 +34,12 @@ QLabel#exportPreview {
     background: $canvas;
     color: $muted;
 }
+QPlainTextEdit#canvasTextInput, QPlainTextEdit#canvasTextInput QWidget#qt_scrollarea_viewport {
+    background: transparent;
+    color: #ffffff;
+    border: 0;
+    padding: 0;
+}
 QSplitter::handle:horizontal {
     background: $border;
     margin: 0 7px;
@@ -53,6 +59,121 @@ QToolButton#overlaySection:hover {
 }
 QToolButton#overlaySection:focus {
     border-color: $accent;
+}
+QWidget#textEditor {
+    background: #25282c;
+    border-radius: 10px;
+    color: #f2f4f5;
+}
+#textEditor QLabel, #textEditorPages, #textEditorPage {
+    background: transparent;
+    color: #c8cfd4;
+}
+#textEditor QWidget#textCard {
+    background: #32363b;
+    border-radius: 10px;
+}
+#textEditor QLabel#textEditorTitle {
+    color: #f2f4f5;
+    font-size: 14pt;
+    font-weight: 700;
+}
+#textEditor QLabel#textCardTitle {
+    color: #f2f4f5;
+    font-size: 10.5pt;
+    font-weight: 700;
+}
+#textEditor QPushButton, #textEditor QComboBox, #textEditor QSpinBox, #textEditor QPlainTextEdit {
+    background: #41474e;
+    color: #f4f7f8;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 5px 7px;
+    min-height: 22px;
+}
+#textEditor QPushButton:hover, #textEditor QComboBox:hover, #textEditor QSpinBox:hover {
+    background: #4d555d;
+}
+#textEditor QPushButton:pressed {
+    background: #384147;
+}
+#textEditor QPushButton:checked {
+    background: #47675f;
+    color: #effff9;
+}
+#textEditor QPushButton:focus, #textEditor QComboBox:focus,
+#textEditor QSpinBox:focus, #textEditor QPlainTextEdit:focus {
+    border-color: #79d9c0;
+}
+#textEditor QComboBox QAbstractItemView {
+    background: #32363b;
+    color: #f4f7f8;
+    border: 1px solid #515a62;
+    selection-background-color: #47675f;
+    selection-color: #effff9;
+    outline: 0;
+}
+#textEditor QWidget#textStepper {
+    background: #41474e;
+    border-radius: 8px;
+}
+#textEditor #textStepper QSpinBox {
+    background: transparent;
+    padding-left: 1px;
+    padding-right: 1px;
+}
+#textEditor QPushButton#textStepButton {
+    background: transparent;
+    color: #c8d8dc;
+    padding: 3px 0;
+    min-height: 20px;
+    border-radius: 5px;
+}
+#textEditor QPushButton#textStepButton:hover {
+    background: #566169;
+    color: #ffffff;
+}
+#textEditor QPushButton#textStepButton:pressed {
+    background: #47675f;
+    color: #effff9;
+}
+#textEditor QPushButton#textAdd {
+    background: #79d9c0;
+    color: #152d27;
+    font-weight: 700;
+    min-height: 42px;
+    border-radius: 10px;
+}
+#textEditor QPushButton#textAdd:hover {
+    background: #99e7d2;
+}
+#textEditor QPushButton#textAdd:pressed {
+    background: #61c1aa;
+}
+#textEditor QPushButton#textColorSwatch {
+    padding: 5px;
+}
+#textEditor QPushButton#textFormat_bold {
+    font-weight: 700;
+}
+#textEditor QPushButton#textFormat_italic {
+    font-style: italic;
+}
+#textEditor QPushButton#textFormat_underline {
+    text-decoration: underline;
+}
+#textTabs::tab {
+    color: #aeb8bf;
+    background: transparent;
+    padding: 7px 11px;
+    border-bottom: 2px solid transparent;
+}
+#textTabs::tab:hover {
+    background: #343a40;
+}
+#textTabs::tab:selected {
+    color: #f4f7f8;
+    border-bottom-color: #79d9c0;
 }
 QPushButton, QComboBox, QLineEdit, QSpinBox {
     background: $control;
@@ -112,19 +233,32 @@ QToolTip {
     background: $toolbar;
     border: 1px solid $border;
 }
-QTabWidget::pane {
+QStackedWidget#toolPages {
     border: 1px solid $border;
-    top: -1px;
 }
-QTabBar::tab {
-    padding: 9px 11px;
-    color: $muted;
+QListWidget#toolNavigation {
     background: $toolbar;
-    border-bottom: 2px solid transparent;
+    border: 1px solid $border;
+    border-radius: 6px;
+    outline: 0;
+    padding: 3px;
 }
-QTabBar::tab:selected {
+QListWidget#toolNavigation::item {
+    color: $muted;
+    padding: 10px 6px;
+    border-left: 2px solid transparent;
+    border-radius: 4px;
+}
+QListWidget#toolNavigation::item:hover {
+    background: $hover;
+}
+QListWidget#toolNavigation::item:selected {
     color: $accent_label;
-    border-bottom-color: $accent;
+    background: $control;
+    border-left-color: $accent;
+}
+QListWidget#toolNavigation::item:disabled {
+    color: $disabled_text;
 }
 QScrollArea {
     border: 0;

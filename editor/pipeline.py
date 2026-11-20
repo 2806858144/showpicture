@@ -25,11 +25,14 @@ class EditSettings:
     sharpen: int = 0
     dehaze: int = 0
     beauty: int = 0
-    text: TextSettings = field(default_factory=TextSettings)
+    texts: tuple[TextSettings, ...] = ()
     watermark: TextSettings = field(default_factory=lambda: TextSettings(size=3, opacity=35))
     geometry: Corrections = field(default_factory=Corrections)
     rotation_angle: float = 0
     crop_rotation_corners: bool = False
+
+    def annotations(self) -> tuple[TextSettings, ...]:
+        return (*self.texts, self.watermark)
 
 
 def output_size(width: int, height: int, edits: EditSettings) -> tuple[int, int]:
@@ -57,5 +60,5 @@ def render_image(
         image, face_count = beautify_faces(image, edits.beauty)
     image = rotate_image(image, edits.rotation_angle, crop_corners=edits.crop_rotation_corners)
     if include_overlays:
-        image = add_overlays(image, edits.text, edits.watermark)
+        image = add_overlays(image, *edits.annotations())
     return image, face_count
