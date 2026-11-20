@@ -125,6 +125,7 @@ class TonePanel(QWidget):
         self.controls = {}
         for key, title in (
             ("brilliance", "光感"), ("brightness", "亮度"), ("exposure", "曝光"),
+            ("highlights", "高光"), ("shadows", "阴影"),
             ("contrast", "对比度"), ("temperature", "色温"), ("tint", "色调"),
             ("saturation", "饱和度"),
         ):

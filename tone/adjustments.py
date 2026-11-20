@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -21,11 +21,24 @@ class ToneSettings:
     curve: tuple[int, ...] = CURVE_X
     equalize: bool = False
     channel_curves: tuple[tuple[int, ...], ...] = (CURVE_X,) * 3
+    shadows: int = 0
+    highlights: int = 0
+
+
+def auto_tone(image: np.ndarray, tone: ToneSettings) -> ToneSettings:
+    gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
+    low, median, high = np.percentile(gray, [5, 50, 95])
+    exposure = int(np.clip(round(50 * np.log2(118 / max(1, median))), -40, 40))
+    gain = 2 ** (exposure / 50)
+    return replace(tone, exposure=exposure, shadows=int(np.clip(round(32 - low * gain), -25, 45)),
+                   highlights=int(np.clip(round(228 - high * gain), -55, 25)))
 
 
 def adjust_hsl(image: np.ndarray, settings: ToneSettings) -> np.ndarray:
     hls = cv2.cvtColor(np.ascontiguousarray(image), cv2.COLOR_RGB2HLS)
     hue = hls[..., 0].copy()
+    # Select color ranges from the input so overlapping adjustments remain independent.
+    chroma_weight = np.minimum(1, hls[..., 2] * 5)
     hls[..., 2] *= 1 + settings.saturation / 100
 
     for center, (shift, saturation, lightness) in zip(HUE_CENTERS, settings.hsl):
@@ -33,7 +46,7 @@ def adjust_hsl(image: np.ndarray, settings: ToneSettings) -> np.ndarray:
             continue
         distance = np.abs((hue - center + 180) % 360 - 180)
         weight = np.maximum(0, 1 - distance / 60)
-        weight *= np.minimum(1, hls[..., 2] * 5)
+        weight *= chroma_weight
         hls[..., 0] += weight * shift
         hls[..., 1] += weight * (lightness / 200)
         hls[..., 2] *= 1 + weight * (saturation / 100)
@@ -61,6 +74,11 @@ def apply_tone(image: np.ndarray, settings: ToneSettings) -> np.ndarray:
     warmth = settings.temperature / 400
     tint = settings.tint / 500
     rgb += np.array([warmth + tint, -tint, -warmth + tint], dtype=np.float32)
+    if settings.shadows or settings.highlights:
+        light = np.clip(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), 0, 1)
+        dark_weight = np.maximum(1 - 2 * light, 0) ** 2
+        bright_weight = np.maximum(2 * light - 1, 0) ** 2
+        rgb += ((settings.shadows * dark_weight + settings.highlights * bright_weight) / 320)[..., None]
     np.clip(rgb, 0, 1, out=rgb)
     if settings.saturation or any(any(channel) for channel in settings.hsl):
         rgb = adjust_hsl(rgb, settings)

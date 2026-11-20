@@ -1,5 +1,40 @@
 import cv2
 import numpy as np
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Corrections:
+    angle: float = 0
+    horizontal: int = 0
+    vertical: int = 0
+    mirror_x: bool = False
+    mirror_y: bool = False
+
+
+def correct_geometry(image: np.ndarray, settings: Corrections) -> np.ndarray:
+    if settings.mirror_x:
+        image = image[:, ::-1]
+    if settings.mirror_y:
+        image = image[::-1]
+    h, w = image.shape[:2]
+    if min(w, h) < 2 or not (settings.angle or settings.horizontal or settings.vertical):
+        return image
+    # Inverse mapping: contract the output rectangle into the source until all
+    # four corners fit. A single resampling corrects tilt and keystone together.
+    cx, cy = (w - 1) / 2, (h - 1) / 2
+    theta = np.deg2rad(settings.angle)
+    c, s = np.cos(theta), np.sin(theta)
+    px, py = settings.horizontal / (400 * cx), settings.vertical / (400 * cy)
+    scale = 1.0
+    for x in (-cx, cx):
+        for y in (-cy, cy):
+            scale = max(scale, max(abs(c*x - s*y)/cx, abs(s*x + c*y)/cy) - px*x - py*y)
+    center = np.array([[1, 0, cx], [0, 1, cy], [0, 0, 1]])
+    warp = np.array([[c, -s, 0], [s, c, 0], [px, py, scale]])
+    matrix = center @ warp @ np.linalg.inv(center)
+    return cv2.warpPerspective(image, matrix, (w, h), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+                               borderMode=cv2.BORDER_REPLICATE)
 
 
 def rotate_right_angles(image: np.ndarray, quarter_turns: int) -> np.ndarray:

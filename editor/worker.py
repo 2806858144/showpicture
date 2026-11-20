@@ -16,13 +16,14 @@ def brightness_histogram(rgb):
 
 
 class RenderTask(QRunnable):
-    def __init__(self, revision, original, settings, path=None, encoded=None):
+    def __init__(self, revision, original, settings, path=None, encoded=None, *, full_preview=False):
         super().__init__()
         self.revision = revision
         self.original = original
         self.settings = settings
         self.path = path
         self.encoded = encoded
+        self.full_preview = full_preview
         self.signals = RenderSignals()
 
     def run(self):
@@ -32,7 +33,7 @@ class RenderTask(QRunnable):
                 save_encoded(self.encoded, self.path)
                 output = self.path
             else:
-                result, faces = render_image(self.original, self.settings, preview=self.path is None)
+                result, faces = render_image(self.original, self.settings, preview=self.path is None and not self.full_preview)
                 if self.path is None:
                     output = to_qimage(result), brightness_histogram(result)
                 else:
