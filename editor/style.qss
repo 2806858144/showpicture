@@ -5,7 +5,7 @@ QWidget {
     font-family: "Microsoft YaHei UI", "Segoe UI";
     font-size: 9.75pt;
 }
-QWidget#topBar, QWidget#topBar QLabel, QMenuBar {
+QWidget#topBar, QWidget#topBar QLabel, QWidget#themeCorner, QMenuBar {
     background: $toolbar;
 }
 QMenuBar::item {
@@ -112,6 +112,16 @@ QWidget#textEditor {
     selection-background-color: #47675f;
     selection-color: #effff9;
     outline: 0;
+}
+#textEditor QComboBox#textCanvasPosition {
+    padding-right: 26px;
+}
+#textEditor QComboBox#textCanvasPosition::drop-down {
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    width: 26px;
+    border: none;
+    background: transparent;
 }
 #textEditor QWidget#textStepper {
     background: #41474e;
@@ -321,9 +331,19 @@ QSlider::handle:horizontal {
 }
 
 QPushButton#themeToggle {
-    font-family: "Segoe UI Emoji";
-    font-size: 12pt;
-    padding: 3px 7px;
-    min-width: 22px;
-    border-radius: 8px;
+    background: $disabled_surface;
+    border: 1px solid transparent;
+    border-radius: 16px;
+    min-width: 30px;
+    min-height: 30px;
+    padding: 0;
+}
+QPushButton#themeToggle:hover {
+    background: $hover;
+}
+QPushButton#themeToggle:pressed {
+    background: $pressed;
+}
+QPushButton#themeToggle:focus {
+    border-color: $accent;
 }

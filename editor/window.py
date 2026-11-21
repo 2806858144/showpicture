@@ -5,9 +5,9 @@ import json
 import numpy as np
 
 from PySide6.QtCore import QEvent, QPropertyAnimation, QSettings, QSize, QThreadPool, QTimer, Qt
-from PySide6.QtGui import QAction, QImage, QKeySequence
+from PySide6.QtGui import QAction, QImage, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDoubleSpinBox, QFileDialog, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
+    QApplication, QCheckBox, QDialog, QDoubleSpinBox, QFileDialog, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
     QInputDialog, QMenu, QPushButton, QSizePolicy, QSplitter, QStackedWidget, QStyle, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -25,6 +25,7 @@ from .preview import PreviewCanvas
 from .export_dialog import ExportDialog
 from .pipeline import FULL_FRAME, EditSettings, output_size
 from .theme import STYLESHEET, THEMES
+from .theme_transition import ThemeButton, ThemeReveal
 from .tool_navigation import ToolNavigation
 from .widgets import DefaultSlider, DragScrollArea, ElidedLabel, SliderRow
 from .worker import RenderTask, brightness_histogram
@@ -63,6 +64,7 @@ class EditorWindow(QMainWindow):
         self.export_message_timer = QTimer(self, singleShot=True, interval=9000)
         self.export_message_timer.timeout.connect(self.clear_export_message)
         self.build_ui()
+        self.theme_reveal = ThemeReveal(self)
         self.set_theme(self.preferences.value("theme", "dark", type=str))
         available = self.screen().availableGeometry().size()
         unit = self.fontMetrics().height()
@@ -101,10 +103,10 @@ class EditorWindow(QMainWindow):
         self.redo_action.setShortcut(QKeySequence("Ctrl+Shift+Z"))
         edit_menu.addSeparator()
         self.reset_action = edit_menu.addAction("重置编辑", self.reset_edits)
-        self.theme_button = QPushButton()
-        self.theme_button.setObjectName("themeToggle")
+        self.theme_button = ThemeButton()
         self.theme_button.clicked.connect(self.toggle_theme)
         self.theme_corner = QWidget(self.menuBar())
+        self.theme_corner.setObjectName("themeCorner")
         self.theme_layout = QHBoxLayout(self.theme_corner)
         self.theme_layout.addWidget(self.theme_button)
         self.menuBar().setCornerWidget(self.theme_corner, Qt.Corner.TopRightCorner)
@@ -341,19 +343,30 @@ class EditorWindow(QMainWindow):
 
     def toggle_theme(self) -> None:
         name = "light" if self.theme_name == "dark" else "dark"
+        animate = (
+            self.isVisible()
+            and QApplication.isEffectEnabled(Qt.UIEffect.UI_General)
+            and self.style().styleHint(QStyle.StyleHint.SH_Widget_Animation_Duration)
+        )
+        frame = self.grab() if animate else QPixmap()
+        self.theme_reveal.clear()
         self.set_theme(name)
         self.preferences.setValue("theme", name)
+        if animate and not frame.isNull():
+            origin = self.theme_button.mapTo(self, self.theme_button.rect().center())
+            self.theme_reveal.start(frame, origin)
+
+    def resizeEvent(self, event) -> None:
+        if hasattr(self, "theme_reveal"):
+            self.theme_reveal.clear()
+        super().resizeEvent(event)
 
     def set_theme(self, name: str) -> None:
         self.theme_name = name if name in THEMES else "dark"
         name = self.theme_name
-        light = name == "light"
-        self.theme_button.setText("☀️" if light else "🌙")
-        hint = "当前浅色，切换到深色" if light else "当前深色，切换到浅色"
-        self.theme_button.setAccessibleName(hint)
-        self.theme_button.setToolTip(hint)
         self.colors = THEMES[name]
         self.setStyleSheet(STYLESHEET.substitute(self.colors))
+        self.theme_button.set_appearance(name == "light", self.colors["text"])
         self.tool_navigation.refresh(self.colors)
         for widget in (self.canvas, self.tone.curve, *self.sliders):
             widget.colors = self.colors
@@ -366,7 +379,7 @@ class EditorWindow(QMainWindow):
             self.body.setHandleWidth(unit)
             self.body.setContentsMargins(unit, unit // 2, unit, 0)
             self.bar_layout.setContentsMargins(unit, unit // 2, unit, unit // 2)
-            self.theme_layout.setContentsMargins(0, 0, unit, 0)
+            self.theme_layout.setContentsMargins(0, 2, unit, 2)
             self.body.setSizes([unit * 44, unit * 19 + self.tool_navigation.width()])
         self.filename.update_text()
 

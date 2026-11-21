@@ -1,10 +1,10 @@
 from dataclasses import replace
 
-from PySide6.QtCore import QRectF, QSignalBlocker, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFontDatabase, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFontDatabase, QIcon, QPainter, QPalette, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QButtonGroup, QColorDialog, QComboBox, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
-    QPushButton, QSizePolicy, QSpinBox, QStackedWidget, QTabBar, QVBoxLayout, QWidget,
+    QPushButton, QSizePolicy, QSpinBox, QStackedWidget, QStyle, QStyleOptionComboBox, QTabBar, QVBoxLayout, QWidget,
 )
 
 from editor.widgets import SliderRow
@@ -40,6 +40,24 @@ def alignment_icon(mode):
     return QIcon(pixmap)
 
 
+class CanvasPositionCombo(QComboBox):
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        arrow = self.style().subControlRect(
+            QStyle.ComplexControl.CC_ComboBox, option, QStyle.SubControl.SC_ComboBoxArrow, self
+        )
+        center = QRectF(arrow).center()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        color = option.palette.color(QPalette.ColorRole.ButtonText)
+        painter.setPen(QPen(color, 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.drawPolyline(QPolygonF([
+            center + QPointF(-4, -2), center + QPointF(0, 2), center + QPointF(4, -2),
+        ]))
+
+
 class OverlayPanel(QWidget):
     changed = Signal()
     selection_requested = Signal()
@@ -55,7 +73,10 @@ class OverlayPanel(QWidget):
         self.custom_position = defaults.custom_position
         self.content = QPlainTextEdit() if typography else QLineEdit()
         self.content.setPlaceholderText(placeholder)
-        self.position = QComboBox()
+        self.position = CanvasPositionCombo() if typography else QComboBox()
+        if typography:
+            self.position.setObjectName("textCanvasPosition")
+            self.position.setAccessibleName("画布位置")
         self.position.addItems(["左上", "右上", "居中", "左下", "右下"])
         self.position.setCurrentText(defaults.position)
         self.color_button = QPushButton()
