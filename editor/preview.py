@@ -1,12 +1,31 @@
 from dataclasses import replace
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPen
-from PySide6.QtWidgets import QPlainTextEdit
+from PySide6.QtGui import QColor, QFontMetricsF, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import QHBoxLayout, QPlainTextEdit, QToolButton, QWidget
 
-from overlay.annotations import TEXT_MAX_SIZE, WATERMARK_MAX_SIZE, annotation_layout, paint_annotation
+from overlay.annotations import TEXT_MAX_SIZE, annotation_layout, paint_annotation
 
 from .widgets import ImageCanvas
+
+
+def text_action_icon(copy: bool, ratio: float) -> QIcon:
+    pixmap = QPixmap(round(18 * ratio), round(18 * ratio))
+    pixmap.setDevicePixelRatio(ratio)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(QPen(QColor("#20272c"), 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    if copy:
+        painter.drawRoundedRect(QRectF(3, 5, 9, 10), 1.4, 1.4)
+        painter.drawLine(6, 2, 14, 2)
+        painter.drawLine(15, 3, 15, 12)
+    else:
+        painter.drawLine(3, 5, 15, 5)
+        painter.drawLine(7, 2, 11, 2)
+        painter.drawRoundedRect(QRectF(5, 5, 8, 10), 1.4, 1.4)
+    painter.end()
+    return QIcon(pixmap)
 
 
 class PreviewCanvas(ImageCanvas):
@@ -18,6 +37,8 @@ class PreviewCanvas(ImageCanvas):
     annotation_edit_requested = Signal(int)
     annotation_resized = Signal(int, int, float, float)
     annotation_selected = Signal(int)
+    text_copy_requested = Signal()
+    text_delete_requested = Signal()
     inline_changed = Signal(str)
     inline_started = Signal()
     inline_finished = Signal()
@@ -49,6 +70,26 @@ class PreviewCanvas(ImageCanvas):
         self.inline_editor.installEventFilter(self)
         self.inline_editor.textChanged.connect(self.emit_inline_text)
         self.inline_editor.hide()
+        self.text_actions = QWidget(self)
+        self.text_actions.setObjectName("canvasTextActions")
+        actions = QHBoxLayout(self.text_actions)
+        actions.setContentsMargins(3, 3, 3, 3)
+        actions.setSpacing(2)
+        for label, copy, signal in (
+            ("复制文字", True, self.text_copy_requested), ("删除文字", False, self.text_delete_requested),
+        ):
+            button = QToolButton()
+            button.setAccessibleName(label)
+            button.setToolTip(label)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            button.setIcon(text_action_icon(copy, self.devicePixelRatioF()))
+            button.setIconSize(QSize(18, 18))
+            button.setFixedSize(26, 26)
+            button.clicked.connect(signal.emit)
+            actions.addWidget(button)
+        self.text_actions.adjustSize()
+        self.text_actions.hide()
         self.setMouseTracking(True)
         self.setToolTip("拖动内容调整位置，拖动选框角点调整字号。滚轮缩放画布。")
 
@@ -62,11 +103,12 @@ class PreviewCanvas(ImageCanvas):
     def select_annotation(self, index):
         if index != self.selected_annotation:
             self.selected_annotation = index
+            self.sync_text_actions()
             self.update()
 
     def display_annotation(self, index):
         settings = self.annotations[index]
-        if index < len(self.annotations) - 1 and not settings.content.strip():
+        if not settings.content.strip():
             return replace(settings, content="输入文字", opacity=min(settings.opacity, 60))
         return settings
 
@@ -97,6 +139,7 @@ class PreviewCanvas(ImageCanvas):
                 self.inline_changed.emit(text)
 
     def sync_inline(self):
+        self.sync_text_actions()
         if self.inline_index is None or self.inline_index >= len(self.annotations):
             return
         area = self.image_rect()
@@ -124,6 +167,26 @@ class PreviewCanvas(ImageCanvas):
         x = max(visible.left(), min(visible.right() - width, x0))
         y = max(visible.top(), min(visible.bottom() - height, y0))
         self.inline_editor.setGeometry(QRectF(x, y, width, height).toAlignedRect())
+
+    def sync_text_actions(self):
+        index = self.selected_annotation
+        if (self.show_annotations and not self.picking and index is not None
+                and index < len(self.annotations) and not self.source_size.isEmpty()):
+            area = self.image_rect()
+            settings = self.display_annotation(index)
+            box = annotation_layout(settings, self.source_size.width(), self.source_size.height())[2]
+            frame = self.selection_frame(box, area).intersected(QRectF(self.rect()))
+            if not frame.isEmpty():
+                width, height = self.text_actions.width(), self.text_actions.height()
+                x = max(0, min(self.width() - width, round(frame.center().x() - width / 2)))
+                y = round(frame.top()) - height - 7
+                if y < 0:
+                    y = min(self.height() - height, round(frame.bottom()) + 7)
+                self.text_actions.move(x, max(0, y))
+                self.text_actions.show()
+                self.text_actions.raise_()
+                return
+        self.text_actions.hide()
 
     def finish_inline(self, *, cancel=False):
         if self.inline_index is None:
@@ -216,8 +279,7 @@ class PreviewCanvas(ImageCanvas):
         if not distance:
             return
         fraction = 1 + QPointF.dotProduct(delta, diagonal) / distance
-        maximum = WATERMARK_MAX_SIZE if index == len(self.annotations) - 1 else TEXT_MAX_SIZE
-        size = max(1, min(maximum, round(start_size * fraction)))
+        size = max(1, min(TEXT_MAX_SIZE, round(start_size * fraction)))
         settings = self.display_annotation(index)
         if size == settings.size:
             return
@@ -333,6 +395,7 @@ class PreviewCanvas(ImageCanvas):
         elif self.drag is not None:
             self.offset = self.image_rect().center() - QRectF(self.rect()).center() + event.position() - self.drag
             self.drag = event.position()
+            self.sync_inline()
             self.update()
         elif not self.picking:
             area = self.image_rect()

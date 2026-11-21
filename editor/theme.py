@@ -26,6 +26,13 @@ DARK = {
     "curve_red": "#fa918c",
     "curve_green": "#a8da89",
     "curve_blue": "#8ebcff",
+    "text_card": "#32363b",
+    "text_card_border": "#32363b",
+    "text_field": "#41474e",
+    "text_field_border": "#41474e",
+    "text_field_hover": "#4d555d",
+    "text_selected": "#47675f",
+    "text_selected_label": "#effff9",
 }
 
 LIGHT = {
@@ -52,6 +59,13 @@ LIGHT = {
     "curve_red": "#ac322f",
     "curve_green": "#30752a",
     "curve_blue": "#2359aa",
+    "text_card": "#ffffff",
+    "text_card_border": "#d4dde3",
+    "text_field": "#edf1f4",
+    "text_field_border": "#d6dfe6",
+    "text_field_hover": "#e2eaef",
+    "text_selected": "#d4eee6",
+    "text_selected_label": "#114e42",
 }
 
 THEMES = {"light": LIGHT, "dark": DARK}

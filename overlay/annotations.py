@@ -7,7 +7,6 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, 
 from fileio.images import to_array, to_qimage
 
 TEXT_MAX_SIZE = 50
-WATERMARK_MAX_SIZE = 15
 
 
 @dataclass(frozen=True)
@@ -60,22 +59,27 @@ def annotation_layout(settings: TextSettings, width: int, height: int):
 
     offset = max(1, font.pixelSize() * 0.04)
     line_step = metrics.lineSpacing() + font.pixelSize() * style.line_spacing / 100
-    block = QRectF(0, -metrics.ascent(), advance, metrics.height() + (len(content) - 1) * line_step)
+    # Reserve room for horizontal alignment even when every line is the same width.
+    alignment_width = advance + min(font.pixelSize() * 2, max(0, available - advance - padding))
+    block = QRectF(0, -metrics.ascent(), alignment_width, metrics.height() + (len(content) - 1) * line_step)
     ink = QRectF(block)
+    occupied = QRectF()
     lines = []
+    alignment = {"left": 0, "center": 0.5, "right": 1}[style.alignment]
     for index, text in enumerate(content):
-        remaining = advance - metrics.horizontalAdvance(text)
-        x = remaining * {"left": 0, "center": 0.5, "right": 1}[style.alignment]
+        line_width = metrics.horizontalAdvance(text)
+        x = (alignment_width - line_width) * alignment
         point = QPointF(x, index * line_step)
         lines.append((point, text))
+        occupied = occupied.united(QRectF(x, point.y() - metrics.ascent(), line_width, metrics.height()))
         ink = ink.united(metrics.tightBoundingRect(text).translated(point))
     if style.outline:
         stroke = max(1, font.pixelSize() * 0.055)
         ink.adjust(-stroke, -stroke, stroke, stroke)
     if style.shadow:
         ink = ink.united(ink.translated(offset, offset))
-    backdrop = block.adjusted(-font.pixelSize() * 0.24, -font.pixelSize() * 0.10,
-                              font.pixelSize() * 0.24, font.pixelSize() * 0.10)
+    backdrop = occupied.adjusted(-font.pixelSize() * 0.24, -font.pixelSize() * 0.10,
+                                 font.pixelSize() * 0.24, font.pixelSize() * 0.10)
     if style.background:
         ink = ink.united(backdrop)
     space = QPointF(max(0, width - ink.width()), max(0, height - ink.height()))

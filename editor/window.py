@@ -8,7 +8,7 @@ from PySide6.QtCore import QEvent, QPropertyAnimation, QSettings, QSize, QThread
 from PySide6.QtGui import QAction, QImage, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QDoubleSpinBox, QFileDialog, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
-    QInputDialog, QMenu, QPushButton, QSizePolicy, QSplitter, QStackedWidget, QStyle, QToolButton, QVBoxLayout, QWidget,
+    QInputDialog, QMenu, QPushButton, QSizePolicy, QSplitter, QStackedWidget, QStyle, QVBoxLayout, QWidget,
 )
 
 from fileio.images import load_image, to_array, to_qimage
@@ -136,6 +136,8 @@ class EditorWindow(QMainWindow):
         self.canvas.annotation_edit_requested.connect(self.edit_annotation)
         self.canvas.annotation_resized.connect(self.resize_annotation)
         self.canvas.annotation_selected.connect(self.select_text_layer)
+        self.canvas.text_copy_requested.connect(self.copy_text_layer)
+        self.canvas.text_delete_requested.connect(self.delete_text_layer)
         self.canvas.inline_changed.connect(self.change_inline_text)
         self.canvas.inline_started.connect(self.start_history_group)
         self.canvas.inline_finished.connect(self.end_history_group)
@@ -251,38 +253,24 @@ class EditorWindow(QMainWindow):
         detail_layout.addStretch()
         self.add_panel(detail, "细节")
 
-        defaults = EditSettings()
         self.default_text = TextSettings(position="居中", size=5)
-        self.text = OverlayPanel(self.default_text, "双击编辑文字", typography=True)
-        self.watermark = OverlayPanel(defaults.watermark, "输入水印署名")
+        self.text = OverlayPanel(self.default_text, "双击编辑文字")
         self.text.changed.connect(self.schedule_preview)
-        self.watermark.changed.connect(self.schedule_preview)
-        overlays = QWidget()
-        overlay_layout = QVBoxLayout(overlays)
-        overlay_layout.addWidget(self.text)
-        self.watermark_toggle = QToolButton()
-        self.watermark_toggle.setObjectName("overlaySection")
-        self.watermark_toggle.setText("水印")
-        self.watermark_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.watermark_toggle.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.watermark_toggle.setCheckable(True)
-        self.watermark_toggle.setArrowType(Qt.ArrowType.RightArrow)
-        self.watermark_toggle.toggled.connect(self.watermark.setVisible)
-        self.watermark_toggle.toggled.connect(lambda opened: self.watermark_toggle.setArrowType(
-            Qt.ArrowType.DownArrow if opened else Qt.ArrowType.RightArrow
-        ))
-        self.watermark.hide()
-        overlay_layout.addWidget(self.watermark_toggle)
-        overlay_layout.addWidget(self.watermark)
         self.text.content.installEventFilter(self)
-        self.watermark.content.installEventFilter(self)
         self.text.selection_requested.connect(self.select_panel_text)
         self.text.add_requested.connect(self.add_text_layer)
+        self.text.template_requested.connect(self.add_template_layer)
+        self.text.text_required.connect(self.show_text_required_notice)
         self.text.style_edit_started.connect(self.start_history_group)
         self.text.style_edit_finished.connect(self.end_history_group)
-        overlay_layout.addStretch()
-        self.add_panel(overlays, "文字与水印")
+        self.add_panel(self.text, "文字")
         self.overlay_scroll = self.tabs.widget(self.tabs.count() - 1)
+        self.text_required_notice = QLabel("请先添加文本", self.canvas)
+        self.text_required_notice.setObjectName("textRequiredNotice")
+        self.text_required_notice.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.text_required_notice.hide()
+        self.text_required_timer = QTimer(self, singleShot=True, interval=1800)
+        self.text_required_timer.timeout.connect(self.text_required_notice.hide)
         # Reserve the scrollbar gutter even on shorter typography tabs.
         self.overlay_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         tools_panel = QWidget()
@@ -360,6 +348,22 @@ class EditorWindow(QMainWindow):
         if hasattr(self, "theme_reveal"):
             self.theme_reveal.clear()
         super().resizeEvent(event)
+        if hasattr(self, "text_required_notice") and self.text_required_notice.isVisible():
+            self.position_text_required_notice()
+
+    def position_text_required_notice(self) -> None:
+        notice = self.text_required_notice
+        notice.adjustSize()
+        visible_image = self.canvas.image_rect().intersected(self.canvas.rect())
+        if visible_image.isEmpty():
+            visible_image = self.canvas.rect()
+        notice.move(round(visible_image.center().x() - notice.width() / 2), round(visible_image.top()) + 12)
+
+    def show_text_required_notice(self) -> None:
+        self.position_text_required_notice()
+        self.text_required_notice.show()
+        self.text_required_notice.raise_()
+        self.text_required_timer.start()
 
     def set_theme(self, name: str) -> None:
         self.theme_name = name if name in THEMES else "dark"
@@ -367,6 +371,7 @@ class EditorWindow(QMainWindow):
         self.colors = THEMES[name]
         self.setStyleSheet(STYLESHEET.substitute(self.colors))
         self.theme_button.set_appearance(name == "light", self.colors["text"])
+        self.text.set_theme(self.colors, light=name == "light")
         self.tool_navigation.refresh(self.colors)
         for widget in (self.canvas, self.tone.curve, *self.sliders):
             widget.colors = self.colors
@@ -473,7 +478,6 @@ class EditorWindow(QMainWindow):
             self.text_layers = edits.texts
             self.active_text_index = min(self.active_text_index, max(0, len(edits.texts) - 1))
             self.text.set_settings(edits.texts[self.active_text_index] if edits.texts else self.default_text)
-            self.watermark.set_settings(edits.watermark)
         finally:
             self.restoring = False
         self.schedule_preview()
@@ -544,13 +548,11 @@ class EditorWindow(QMainWindow):
         text = self.text.settings()
         if layers:
             layers[self.active_text_index] = text
-        elif text != self.default_text:
-            layers.append(text)
         return EditSettings(
             rotation=self.rotation, crop=self.crop, tone=self.tone.settings(),
             smooth=self.smooth.slider.value(), sharpen=self.sharpen.slider.value(),
             dehaze=self.dehaze.slider.value(), beauty=self.beauty.slider.value(),
-            texts=tuple(layers), watermark=self.watermark.settings(),
+            texts=tuple(layers),
             geometry=Corrections(self.angle.value(), self.horizontal.slider.value(), self.vertical.slider.value(),
                                  self.flip_x.isChecked(), self.flip_y.isChecked()),
             rotation_angle=round((self.rotation_input.value() - self.rotation * 90 + 180) % 360 - 180, 2),
@@ -568,6 +570,7 @@ class EditorWindow(QMainWindow):
 
     def toggle_picker(self, enabled):
         self.canvas.picking = enabled
+        self.canvas.sync_text_actions()
         self.canvas.setCursor(Qt.CursorShape.CrossCursor if enabled else Qt.CursorShape.ArrowCursor)
         self.update_status()
 
@@ -656,11 +659,8 @@ class EditorWindow(QMainWindow):
         self.apply_settings(replace(self.current_edits, tone=replace(tone, temperature=temperature, tint=tint)))
 
     def select_panel_text(self) -> None:
-        if self.restoring or self.original is None:
+        if self.restoring or not self.text_layers:
             return
-        if not self.text_layers:
-            self.text_layers = (self.text.settings(),)
-            self.schedule_preview()
         self.canvas.select_annotation(self.active_text_index)
 
     def select_text_layer(self, index: int) -> None:
@@ -674,43 +674,58 @@ class EditorWindow(QMainWindow):
             self.restoring = False
 
     def add_text_layer(self) -> None:
+        self.add_template_layer(replace(self.default_text, content="双击编辑文字"))
+        self.edit_annotation(self.active_text_index)
+        self.canvas.inline_editor.selectAll()
+
+    def add_template_layer(self, settings: TextSettings) -> None:
+        if self.original is None:
+            return
         self.canvas.finish_inline()
         edits = self.settings()
         self.active_text_index = len(edits.texts)
-        new_text = replace(self.default_text, content="双击编译文字")
-        self.apply_settings(replace(edits, texts=(*edits.texts, new_text)))
-        self.edit_annotation(self.active_text_index)
-        self.canvas.inline_editor.selectAll()
+        self.apply_settings(replace(edits, texts=(*edits.texts, settings)))
+        self.canvas.select_annotation(self.active_text_index)
 
     def change_inline_text(self, text: str) -> None:
         if self.text.content.toPlainText() != text:
             self.text.content.setPlainText(text)
 
-    def edit_annotation(self, index: int) -> None:
-        self.tabs.setCurrentWidget(self.overlay_scroll)
-        if index < len(self.text_layers):
-            self.select_text_layer(index)
-            self.canvas.begin_inline(index)
-        else:
-            self.watermark_toggle.setChecked(True)
-            self.canvas.select_annotation(index)
-            self.overlay_scroll.ensureWidgetVisible(self.watermark.content)
-            self.watermark.content.setFocus()
+    def copy_text_layer(self) -> None:
+        index = self.canvas.selected_annotation
+        if index is None or not 0 <= index < len(self.text_layers):
+            return
+        self.canvas.finish_inline()
+        edits = self.settings()
+        self.active_text_index = len(edits.texts)
+        self.apply_settings(replace(edits, texts=(*edits.texts, edits.texts[index])))
 
-    def annotation_panel(self, index):
-        if index < len(self.text_layers):
-            self.select_text_layer(index)
-            return self.text
-        return self.watermark
+    def delete_text_layer(self) -> None:
+        index = self.canvas.selected_annotation
+        if index is None or not 0 <= index < len(self.text_layers):
+            return
+        self.canvas.finish_inline()
+        edits = self.settings()
+        self.active_text_index = index
+        self.apply_settings(replace(edits, texts=edits.texts[:index] + edits.texts[index + 1:]))
+
+    def edit_annotation(self, index: int) -> None:
+        if not 0 <= index < len(self.text_layers):
+            return
+        self.tabs.setCurrentWidget(self.overlay_scroll)
+        if self.text.text_tabs.currentIndex() == 0:
+            self.text.text_tabs.setCurrentIndex(2)
+        self.select_text_layer(index)
+        self.canvas.begin_inline(index)
 
     def resize_annotation(self, index: int, size: int, u: float, v: float) -> None:
-        panel = self.annotation_panel(index)
-        panel.set_position("自定义", (u, v))
-        panel.size_input.setValue(size)
+        self.select_text_layer(index)
+        self.text.set_position("自定义", (u, v))
+        self.text.size_input.setValue(size)
 
     def move_annotation(self, index: int, u: float, v: float) -> None:
-        panel = self.annotation_panel(index)
-        panel.set_position("自定义", (u, v))
+        self.select_text_layer(index)
+        self.text.set_position("自定义", (u, v))
         self.schedule_preview()
 
     def schedule_preview(self) -> None:
@@ -718,14 +733,18 @@ class EditorWindow(QMainWindow):
             return
         edits = self.settings()
         self.text_layers = edits.texts
-        self.canvas.set_annotations(*edits.annotations())
+        self.text.set_has_text_layers(bool(edits.texts))
+        if edits.texts:
+            self.text_required_timer.stop()
+            self.text_required_notice.hide()
+        self.canvas.set_annotations(*edits.texts)
         if edits != self.current_edits:
             previous = self.current_edits
             if self.gesture_start is None:
                 self.record_edit(previous)
             self.current_edits = edits
             self.update_availability()
-            if replace(edits, texts=previous.texts, watermark=previous.watermark) == previous:
+            if replace(edits, texts=previous.texts) == previous:
                 return
         self.revision += 1
         self.preview_pending = True
@@ -786,6 +805,8 @@ class EditorWindow(QMainWindow):
                 self.canvas.set_image(to_qimage(self.original))
             self.file_info.setText(f"原图 {width} × {height}")
             self.canvas.sync_inline()
+            if self.text_required_notice.isVisible():
+                self.position_text_required_notice()
 
     def export_image(self) -> None:
         if self.original is None or self.export_task is not None:

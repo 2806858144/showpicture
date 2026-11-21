@@ -47,76 +47,92 @@ QSplitter::handle:horizontal {
 QSplitter::handle:horizontal:hover {
     background: $accent;
 }
-QToolButton#overlaySection {
-    background: $control;
-    border: 1px solid $border;
-    border-radius: 4px;
-    padding: 8px;
-    text-align: left;
-}
-QToolButton#overlaySection:hover {
-    background: $hover;
-}
-QToolButton#overlaySection:focus {
-    border-color: $accent;
-}
 QWidget#textEditor {
-    background: #25282c;
+    background: $surface;
     border-radius: 10px;
-    color: #f2f4f5;
+    color: $text;
+}
+QWidget#canvasTextActions {
+    background: #fafbfc;
+    border: 1px solid #dbe0e4;
+    border-radius: 6px;
+}
+#canvasTextActions QToolButton {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+}
+#canvasTextActions QToolButton:hover {
+    background: #e8edf0;
+}
+#canvasTextActions QToolButton:focus {
+    border-color: #536b76;
 }
 #textEditor QLabel, #textEditorPages, #textEditorPage {
     background: transparent;
-    color: #c8cfd4;
+    color: $muted;
 }
 #textEditor QWidget#textCard {
-    background: #32363b;
+    background: $text_card;
+    border: 1px solid $text_card_border;
     border-radius: 10px;
 }
 #textEditor QLabel#textEditorTitle {
-    color: #f2f4f5;
+    color: $text;
     font-size: 14pt;
     font-weight: 700;
 }
 #textEditor QLabel#textCardTitle {
-    color: #f2f4f5;
+    color: $text;
     font-size: 10.5pt;
     font-weight: 700;
 }
 #textEditor QPushButton, #textEditor QComboBox, #textEditor QSpinBox, #textEditor QPlainTextEdit {
-    background: #41474e;
-    color: #f4f7f8;
-    border: 1px solid transparent;
+    background: $text_field;
+    color: $text;
+    border: 1px solid $text_field_border;
     border-radius: 8px;
     padding: 5px 7px;
     min-height: 22px;
 }
 #textEditor QPushButton:hover, #textEditor QComboBox:hover, #textEditor QSpinBox:hover {
-    background: #4d555d;
+    background: $text_field_hover;
 }
 #textEditor QPushButton:pressed {
-    background: #384147;
+    background: $pressed;
 }
 #textEditor QPushButton:checked {
-    background: #47675f;
-    color: #effff9;
+    background: $text_selected;
+    color: $text_selected_label;
 }
 #textEditor QPushButton:focus, #textEditor QComboBox:focus,
 #textEditor QSpinBox:focus, #textEditor QPlainTextEdit:focus {
-    border-color: #79d9c0;
+    border-color: $accent;
+}
+#textEditor QWidget#textContentField {
+    background: $text_field;
+    border: 1px solid $text_field_border;
+    border-radius: 8px;
+}
+#textEditor QPlainTextEdit#textContentEditor,
+#textEditor QPlainTextEdit#textContentEditor > QWidget#qt_scrollarea_viewport {
+    background: transparent;
+    border: none;
+    min-height: 0;
+    padding: 0;
 }
 #textEditor QComboBox QAbstractItemView {
-    background: #32363b;
-    color: #f4f7f8;
-    border: 1px solid #515a62;
-    selection-background-color: #47675f;
-    selection-color: #effff9;
+    background: $text_card;
+    color: $text;
+    border: 1px solid $border;
+    selection-background-color: $text_selected;
+    selection-color: $text_selected_label;
     outline: 0;
 }
-#textEditor QComboBox#textCanvasPosition {
+#textEditor QComboBox#textEditorCombo {
     padding-right: 26px;
 }
-#textEditor QComboBox#textCanvasPosition::drop-down {
+#textEditor QComboBox#textEditorCombo::drop-down {
     subcontrol-origin: padding;
     subcontrol-position: top right;
     width: 26px;
@@ -124,41 +140,43 @@ QWidget#textEditor {
     background: transparent;
 }
 #textEditor QWidget#textStepper {
-    background: #41474e;
+    background: $text_field;
     border-radius: 8px;
 }
 #textEditor #textStepper QSpinBox {
     background: transparent;
+    border-color: transparent;
     padding-left: 1px;
     padding-right: 1px;
 }
 #textEditor QPushButton#textStepButton {
     background: transparent;
-    color: #c8d8dc;
+    color: $muted;
     padding: 3px 0;
     min-height: 20px;
     border-radius: 5px;
 }
 #textEditor QPushButton#textStepButton:hover {
-    background: #566169;
-    color: #ffffff;
+    background: $hover;
+    color: $text;
 }
 #textEditor QPushButton#textStepButton:pressed {
-    background: #47675f;
-    color: #effff9;
+    background: $text_selected;
+    color: $text_selected_label;
 }
 #textEditor QPushButton#textAdd {
-    background: #79d9c0;
-    color: #152d27;
+    background: $accent;
+    color: $accent_text;
+    border-color: transparent;
     font-weight: 700;
     min-height: 42px;
     border-radius: 10px;
 }
 #textEditor QPushButton#textAdd:hover {
-    background: #99e7d2;
+    background: $accent_hover;
 }
 #textEditor QPushButton#textAdd:pressed {
-    background: #61c1aa;
+    background: $accent;
 }
 #textEditor QPushButton#textColorSwatch {
     padding: 5px;
@@ -173,17 +191,28 @@ QWidget#textEditor {
     text-decoration: underline;
 }
 #textTabs::tab {
-    color: #aeb8bf;
+    color: $muted;
     background: transparent;
     padding: 7px 11px;
     border-bottom: 2px solid transparent;
 }
 #textTabs::tab:hover {
-    background: #343a40;
+    background: $hover;
+}
+#textTabs::tab:disabled {
+    color: $disabled_text;
+    background: transparent;
+}
+QLabel#textRequiredNotice {
+    color: $text;
+    background: $control;
+    border: 1px solid $border;
+    border-radius: 6px;
+    padding: 9px 13px;
 }
 #textTabs::tab:selected {
-    color: #f4f7f8;
-    border-bottom-color: #79d9c0;
+    color: $text;
+    border-bottom-color: $accent;
 }
 QPushButton, QComboBox, QLineEdit, QSpinBox {
     background: $control;
@@ -346,4 +375,9 @@ QPushButton#themeToggle:pressed {
 }
 QPushButton#themeToggle:focus {
     border-color: $accent;
+}
+
+#textEditor QPushButton#textTemplateTile {
+    padding: 3px;
+    min-height: 40px;
 }
