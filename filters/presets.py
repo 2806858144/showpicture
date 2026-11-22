@@ -69,7 +69,11 @@ def apply_image_filter(image: np.ndarray, settings: FilterSettings) -> np.ndarra
     return cv2.addWeighted(image, 1 - alpha, filtered, alpha, 0)
 
 
-def thumbnail(image: np.ndarray, width: int = 64, height: int = 48) -> np.ndarray:
+THUMBNAIL_SIZE = (104, 78)
+
+
+def thumbnail(image: np.ndarray, width: int = THUMBNAIL_SIZE[0] * 2,
+              height: int = THUMBNAIL_SIZE[1] * 2) -> np.ndarray:
     source_height, source_width = image.shape[:2]
     crop_width = max(1, min(source_width, source_height * width // height))
     crop_height = max(1, min(source_height, source_width * height // width))

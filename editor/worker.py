@@ -89,13 +89,14 @@ class ExportPreviewSignals(QObject):
 
 
 class ExportPreviewTask(QRunnable):
-    def __init__(self, original, settings, image, image_format, quality, *, face_analysis=None):
+    def __init__(self, original, settings, image, image_format, quality, dimensions, *, face_analysis=None):
         super().__init__()
         self.original = original
         self.settings = settings
         self.image = image
         self.image_format = image_format
         self.quality = quality
+        self.dimensions = QSize(*dimensions)
         self.face_analysis = face_analysis
         self.signals = ExportPreviewSignals()
 
@@ -106,8 +107,12 @@ class ExportPreviewTask(QRunnable):
                 rendered, _ = render_image(self.original, self.settings, preview=False,
                                            face_analysis=self.face_analysis)
                 image = to_qimage(rendered)
-            data = encode_image(image, self.image_format, self.quality)
-            size = image.size()
+            output = image
+            if output.size() != self.dimensions:
+                output = image.scaled(self.dimensions, Qt.AspectRatioMode.IgnoreAspectRatio,
+                                      Qt.TransformationMode.SmoothTransformation)
+            data = encode_image(output, self.image_format, self.quality)
+            size = output.size()
             if size.width() > 480 or size.height() > 240:
                 size.scale(QSize(480, 240), Qt.AspectRatioMode.KeepAspectRatio)
                 size = size.expandedTo(QSize(1, 1))

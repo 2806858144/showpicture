@@ -5,7 +5,9 @@ import numpy as np
 
 
 CURVE_X = (0, 64, 128, 192, 255)
-HUE_CENTERS = (0, 60, 120, 180, 240, 300)
+# Keep the original six bands in order because saved looks reference their indices.
+HUE_BANDS = ((0, 60), (60, 60), (120, 60), (180, 60), (240, 60), (300, 60), (30, 30), (270, 30))
+NEUTRAL_HSL = ((0, 0, 0),) * len(HUE_BANDS)
 
 
 @dataclass(frozen=True)
@@ -17,12 +19,16 @@ class ToneSettings:
     temperature: int = 0
     tint: int = 0
     saturation: int = 0
-    hsl: tuple[tuple[int, int, int], ...] = ((0, 0, 0),) * len(HUE_CENTERS)
+    hsl: tuple[tuple[int, int, int], ...] = NEUTRAL_HSL
     curve: tuple[int, ...] = CURVE_X
     equalize: bool = False
     channel_curves: tuple[tuple[int, ...], ...] = (CURVE_X,) * 3
     shadows: int = 0
     highlights: int = 0
+
+    def __post_init__(self):
+        if len(self.hsl) < len(NEUTRAL_HSL):
+            object.__setattr__(self, "hsl", tuple(self.hsl) + NEUTRAL_HSL[len(self.hsl):])
 
 
 def auto_tone(image: np.ndarray, tone: ToneSettings) -> ToneSettings:
@@ -41,11 +47,11 @@ def adjust_hsl(image: np.ndarray, settings: ToneSettings) -> np.ndarray:
     chroma_weight = np.minimum(1, hls[..., 2] * 5)
     hls[..., 2] *= 1 + settings.saturation / 100
 
-    for center, (shift, saturation, lightness) in zip(HUE_CENTERS, settings.hsl):
+    for (center, radius), (shift, saturation, lightness) in zip(HUE_BANDS, settings.hsl):
         if not (shift or saturation or lightness):
             continue
         distance = np.abs((hue - center + 180) % 360 - 180)
-        weight = np.maximum(0, 1 - distance / 60)
+        weight = np.maximum(0, 1 - distance / radius)
         weight *= chroma_weight
         hls[..., 0] += weight * shift
         hls[..., 1] += weight * (lightness / 200)

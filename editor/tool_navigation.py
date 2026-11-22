@@ -1,6 +1,8 @@
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QItemSelectionModel, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QListWidget
+
+from .theme import DARK
 
 
 def tool_icon(index: int, color: str, pixel_ratio: float) -> QIcon:
@@ -33,19 +35,49 @@ def tool_icon(index: int, color: str, pixel_ratio: float) -> QIcon:
 
 
 class ToolNavigation(QListWidget):
+    tool_requested = Signal(int)
+
     def __init__(self):
         super().__init__()
         self.setObjectName("toolNavigation")
         self.setAccessibleName("编辑工具")
         self.setIconSize(QSize(20, 20))
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.setSpacing(2)
+        self.colors = DARK
+        self.active_row = -1
+        self.itemClicked.connect(lambda item: self.tool_requested.emit(self.row(item)))
 
     def refresh(self, colors):
+        self.colors = colors
+        self.update_items()
         if self.count():
-            longest = max(self.fontMetrics().horizontalAdvance(self.item(row).text()) for row in range(self.count()))
-            self.setFixedWidth(longest + self.iconSize().width() + 38)
+            margins = self.contentsMargins()
+            self.setFixedWidth(self.sizeHintForColumn(0) + margins.left() + margins.right() + 2 * self.spacing())
+
+    def set_active_tool(self, index, panel_open):
+        self.active_row = index if panel_open else -1
+        selection = QItemSelectionModel.SelectionFlag.ClearAndSelect if panel_open else QItemSelectionModel.SelectionFlag.Clear
+        self.setCurrentRow(index, selection)
+        self.update_items()
+
+    def update_items(self):
         for row in range(self.count()):
-            color = colors["accent_label"] if row == self.currentRow() else colors["muted"]
-            self.item(row).setIcon(tool_icon(row, color, self.devicePixelRatioF()))
+            item = self.item(row)
+            active = row == self.active_row
+            color = self.colors["accent_label" if active else "muted"]
+            item.setIcon(tool_icon(row, color, self.devicePixelRatioF()))
+            item.setToolTip(f"{'收起' if active else '展开'}「{item.text()}」面板")
+
+    def keyPressEvent(self, event):
+        row = self.currentRow()
+        if row >= 0 and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if not event.isAutoRepeat():
+                self.tool_requested.emit(row)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+        if self.currentRow() != row:
+            self.tool_requested.emit(self.currentRow())

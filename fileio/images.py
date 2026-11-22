@@ -5,6 +5,14 @@ from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSaveFile
 from PySide6.QtGui import QColor, QImage, QImageReader, QImageWriter, QPainter
 
 
+def format_file_size(size: int) -> str:
+    if size < 1024:
+        return f"{size} 字节"
+    if size < 1024 ** 2:
+        return f"{size / 1024:,.1f} KiB"
+    return f"{size / 1024 ** 2:,.1f} MiB"
+
+
 def to_array(image: QImage) -> np.ndarray:
     rgb = image.convertToFormat(QImage.Format.Format_RGB888)
     rows = np.frombuffer(rgb.constBits(), dtype=np.uint8).reshape(rgb.height(), rgb.bytesPerLine())

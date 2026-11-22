@@ -29,7 +29,12 @@ def text_action_icon(copy: bool, ratio: float) -> QIcon:
 
 
 class PreviewCanvas(ImageCanvas):
+    MIN_ZOOM = 0.02
+    MAX_ZOOM = 16.0
+    ZOOM_STEP = 1.25
+
     resolution_changed = Signal()
+    zoom_changed = Signal()
     sampled = Signal(float, float)
     annotation_drag_started = Signal()
     annotation_moved = Signal(int, float, float)
@@ -215,6 +220,7 @@ class PreviewCanvas(ImageCanvas):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.sync_inline()
+        self.zoom_changed.emit()
 
     def annotation_layouts(self):
         if self.show_annotations and not self.source_size.isEmpty():
@@ -323,6 +329,20 @@ class PreviewCanvas(ImageCanvas):
         self.sync_inline()
         if full != (value is not None):
             self.resolution_changed.emit()
+        self.zoom_changed.emit()
+
+    def zoom_factor(self):
+        if self.image.isNull() or self.source_size.isEmpty():
+            return None
+        if self.zoom is not None:
+            return self.zoom
+        return self.image_rect().width() * self.devicePixelRatioF() / self.source_size.width()
+
+    def step_zoom(self, step, anchor=None):
+        current = self.zoom_factor()
+        if current is not None:
+            value = current * self.ZOOM_STEP ** step
+            self.set_zoom(max(self.MIN_ZOOM, min(self.MAX_ZOOM, value)), anchor)
 
     def wheelEvent(self, event):
         if self.image.isNull() or self.source_size.isEmpty():
@@ -332,8 +352,7 @@ class PreviewCanvas(ImageCanvas):
             event.ignore()
             return
         step = max(-4, min(4, delta / 120))
-        current = self.image_rect().width() * self.devicePixelRatioF() / self.source_size.width()
-        self.set_zoom(max(0.02, min(16, current * 1.25 ** step)), event.position())
+        self.step_zoom(step, event.position())
         event.accept()
 
     def mousePressEvent(self, event):
@@ -417,7 +436,10 @@ class PreviewCanvas(ImageCanvas):
     def event(self, event):
         if event.type() == QEvent.Type.UngrabMouse:
             self.end_annotation_drag()
-        return super().event(event)
+        handled = super().event(event)
+        if event.type() == QEvent.Type.DevicePixelRatioChange:
+            self.zoom_changed.emit()
+        return handled
 
     def end_annotation_drag(self):
         if self.annotation_drag is not None or self.annotation_resize is not None:

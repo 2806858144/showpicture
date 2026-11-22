@@ -1,10 +1,12 @@
 from PySide6.QtCore import QSize, QTimer, Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QSpinBox, QVBoxLayout,
+    QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QVBoxLayout,
 )
 
+from fileio.images import format_file_size
 from .pipeline import output_size
+from .widgets import DropdownBox, StepSpinBox
 from .worker import ExportPreviewTask
 
 
@@ -22,12 +24,32 @@ class ExportDialog(QDialog):
         self.pending_options = None
         self.closed = False
 
-        self.format = QComboBox()
+        self.format = DropdownBox()
+        self.format.setAccessibleName("文件格式")
         self.format.addItem("PNG", b"png")
         self.format.addItem("JPEG", b"jpeg")
-        self.quality = QSpinBox()
+        self.quality = StepSpinBox()
+        self.quality.setAccessibleName("JPEG 质量")
         self.quality.setRange(1, 100)
         self.quality.setValue(95)
+        self.scale = DropdownBox()
+        self.scale.setAccessibleName("输出缩放比例")
+        self.scale.addItem("100%", 100)
+        self.scale.addItem("50%", 50)
+        self.scale.addItem("自定义")
+        self.custom_scale = StepSpinBox()
+        self.custom_scale.setAccessibleName("自定义缩放百分比")
+        self.custom_scale.setRange(1, 100)
+        self.custom_scale.setSuffix("%")
+        self.custom_scale.setValue(75)
+        self.dimensions = QLabel()
+        self.dimensions.setObjectName("fileInfo")
+        scale_controls = QHBoxLayout()
+        scale_controls.addWidget(self.scale, 1)
+        scale_controls.addWidget(self.custom_scale, 1)
+        scale_options = QVBoxLayout()
+        scale_options.addLayout(scale_controls)
+        scale_options.addWidget(self.dimensions)
         self.preview = QLabel("正在生成导出预览…")
         self.preview.setObjectName("exportPreview")
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -35,12 +57,12 @@ class ExportDialog(QDialog):
         self.preview.setMinimumSize(QSize(unit * 24, unit * 13))
         self.size_label = QLabel("正在计算…")
         height, width = original.shape[:2]
-        width, height = output_size(width, height, settings)
-        options = QFormLayout()
-        options.addRow("文件格式", self.format)
-        options.addRow("JPEG 质量", self.quality)
-        options.addRow("输出尺寸", QLabel(f"{width} × {height} 像素"))
-        options.addRow("文件大小", self.size_label)
+        self.full_size = output_size(width, height, settings)
+        self.form = QFormLayout()
+        self.form.addRow("文件格式", self.format)
+        self.form.addRow("JPEG 质量", self.quality)
+        self.form.addRow("输出尺寸", scale_options)
+        self.form.addRow("文件大小", self.size_label)
 
         buttons = QDialogButtonBox()
         self.save_button = buttons.addButton("选择保存位置…", QDialogButtonBox.ButtonRole.AcceptRole)
@@ -51,25 +73,37 @@ class ExportDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout = QVBoxLayout(self)
         layout.addWidget(self.preview)
-        layout.addLayout(options)
+        layout.addLayout(self.form)
         layout.addWidget(buttons)
 
         self.timer = QTimer(self, singleShot=True, interval=150)
         self.timer.timeout.connect(self.prepare_preview)
         self.format.currentIndexChanged.connect(self.schedule_preview)
         self.quality.valueChanged.connect(self.schedule_preview)
+        self.scale.currentIndexChanged.connect(self.schedule_preview)
+        self.custom_scale.valueChanged.connect(self.schedule_preview)
         self.schedule_preview()
         self.prepare_preview()
 
-    def options(self) -> tuple[bytes, int]:
+    def options(self) -> tuple[bytes, int, tuple[int, int]]:
         image_format = self.format.currentData()
-        return image_format, self.quality.value() if image_format == b"jpeg" else 0
+        quality = self.quality.value() if image_format == b"jpeg" else 0
+        percent = self.scale.currentData()
+        if percent is None:
+            percent = self.custom_scale.value()
+        width, height = self.full_size
+        dimensions = max(1, round(width * percent / 100)), max(1, round(height * percent / 100))
+        return image_format, quality, dimensions
 
     def schedule_preview(self) -> None:
-        self.quality.setEnabled(self.format.currentData() == b"jpeg")
+        self.form.setRowVisible(self.quality, self.format.currentData() == b"jpeg")
+        self.custom_scale.setVisible(self.scale.currentData() is None)
+        width, height = self.options()[2]
+        self.dimensions.setText(f"{width} × {height} 像素")
         self.data = None
         self.save_button.setEnabled(False)
         self.size_label.setText("正在计算…")
+        self.size_label.setToolTip("")
         self.timer.start()
 
     def prepare_preview(self) -> None:
@@ -99,10 +133,7 @@ class ExportDialog(QDialog):
             return
         self.data = data
         self.preview.setPixmap(QPixmap.fromImage(thumbnail))
-        unit = "MiB" if data.size() >= 1024 ** 2 else "KiB"
-        divisor = 1024 ** 2 if unit == "MiB" else 1024
-        size = f"{data.size() / divisor:,.1f} {unit}" if data.size() >= 1024 else f"{data.size()} 字节"
-        self.size_label.setText(size)
+        self.size_label.setText(f"约 {format_file_size(data.size())}")
         self.size_label.setToolTip(f"{data.size():,} 字节")
         self.save_button.setEnabled(True)
 

@@ -1,14 +1,15 @@
 from dataclasses import replace
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSignalBlocker, QSize, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFontDatabase, QIcon, QPainter, QPalette, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import QBrush, QColor, QFontDatabase, QIcon, QPainter, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QAbstractSpinBox, QButtonGroup, QColorDialog, QComboBox, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit,
-    QPushButton, QSizePolicy, QSpinBox, QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionComboBox, QTabBar,
+    QAbstractSpinBox, QButtonGroup, QColorDialog, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit,
+    QPushButton, QSizePolicy, QSpinBox, QStackedWidget, QStyledItemDelegate,
     QVBoxLayout, QWidget,
 )
 
 from editor.theme import DARK
+from editor.widgets import DropdownBox, PanelTabBar, panel_heading
 from .annotations import TEXT_MAX_SIZE, TextSettings, TextStyle, annotation_layout, paint_annotation
 
 
@@ -104,28 +105,6 @@ def alignment_icon(mode, color):
     return QIcon(pixmap)
 
 
-class TextEditorCombo(QComboBox):
-    def __init__(self):
-        super().__init__()
-        self.setObjectName("textEditorCombo")
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        option = QStyleOptionComboBox()
-        self.initStyleOption(option)
-        arrow = self.style().subControlRect(
-            QStyle.ComplexControl.CC_ComboBox, option, QStyle.SubControl.SC_ComboBoxArrow, self
-        )
-        center = QRectF(arrow).center()
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        color = option.palette.color(QPalette.ColorRole.ButtonText)
-        painter.setPen(QPen(color, 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        painter.drawPolyline(QPolygonF([
-            center + QPointF(-4, -2), center + QPointF(0, 2), center + QPointF(4, -2),
-        ]))
-
-
 class FontChoiceDelegate(QStyledItemDelegate):
     colors = DARK
 
@@ -159,7 +138,7 @@ class OverlayPanel(QWidget):
         self.content = QPlainTextEdit()
         self.content.setObjectName("textContentEditor")
         self.content.setPlaceholderText(placeholder)
-        self.position = TextEditorCombo()
+        self.position = DropdownBox()
         self.position.setAccessibleName("画布位置")
         self.position.addItems(["左上", "右上", "居中", "左下", "右下"])
         self.position.setCurrentText(defaults.position)
@@ -180,16 +159,12 @@ class OverlayPanel(QWidget):
         self.setObjectName("textEditor")
         layout.setContentsMargins(10, 10, 10, 12)
         layout.setSpacing(10)
-        title = QLabel("文字")
-        title.setObjectName("textEditorTitle")
-        layout.addWidget(title)
         add_text = QPushButton("＋ 添加文本")
         add_text.setObjectName("textAdd")
         add_text.clicked.connect(self.add_requested)
         layout.addWidget(add_text)
 
-        self.text_tabs = QTabBar()
-        self.text_tabs.setObjectName("textTabs")
+        self.text_tabs = PanelTabBar()
         self.text_tabs.setMouseTracking(True)
         self.text_tabs.installEventFilter(self)
         for label in ("模板", "字体", "样式"):
@@ -280,7 +255,7 @@ class OverlayPanel(QWidget):
         return layout
 
     def build_fonts(self, fonts):
-        self.font_choice = TextEditorCombo()
+        self.font_choice = DropdownBox()
         self.font_choice.setItemDelegate(FontChoiceDelegate(self.font_choice))
         self.font_choice.setAccessibleName("字体")
         self.font_choice.addItem("系统默认", "")
@@ -301,9 +276,12 @@ class OverlayPanel(QWidget):
     def build_templates(self, layout, defaults):
         self.template_tiles = []
         for title, presets in TEXT_THEMES:
+            if self.template_tiles:
+                layout.addSpacing(6)
+            layout.addWidget(panel_heading(title))
             grid = QGridLayout()
             grid.setSpacing(6)
-            self.card(layout, title).addLayout(grid)
+            layout.addLayout(grid)
             for index, (content, family, color, style) in enumerate(presets):
                 settings = replace(defaults, content=content, size=8, color=color,
                                    style=replace(style, family=self.font_families[family]))

@@ -1,15 +1,51 @@
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QSize, QTimer, Qt, Signal
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
-    QGridLayout, QLabel, QPushButton, QSizePolicy, QStackedWidget, QTabBar, QToolButton, QVBoxLayout, QWidget,
+    QGridLayout, QLabel, QPushButton, QSizePolicy, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
-from editor.widgets import DragScrollArea, SliderRow
+from editor.widgets import DragScrollArea, PanelTabBar, SliderRow, panel_heading
 from editor.worker import FaceThumbnailTask
 from fileio.images import to_qimage
 from .presets import (
-    FACE_PRESETS, FACE_THEMES, IMAGE_PRESETS, IMAGE_THEMES, FilterSettings, apply_image_filter, thumbnail,
+    FACE_PRESETS, FACE_THEMES, IMAGE_PRESETS, IMAGE_THEMES, THUMBNAIL_SIZE,
+    FilterSettings, apply_image_filter, thumbnail,
 )
+
+
+class FilterTile(QWidget):
+    def __init__(self, preview: QToolButton, star: QToolButton):
+        super().__init__()
+        self.setObjectName("filterTile")
+        self.preview, self.star = preview, star
+        layout = QGridLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(preview, 0, 0)
+        caption_action = QVBoxLayout()
+        caption_action.setContentsMargins(0, 0, 4, 4)
+        caption_action.addWidget(star, alignment=Qt.AlignmentFlag.AlignRight)
+        layout.addLayout(caption_action, 0, 0, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight)
+        star.hide()
+        preview.installEventFilter(self)
+        star.installEventFilter(self)
+
+    def enterEvent(self, event) -> None:
+        self.star.show()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self.star.setVisible(self.preview.hasFocus() or self.star.hasFocus())
+        super().leaveEvent(event)
+
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() == QEvent.Type.FocusIn:
+            self.star.show()
+        elif event.type() == QEvent.Type.FocusOut:
+            QTimer.singleShot(0, self, self.sync_star)
+        return super().eventFilter(watched, event)
+
+    def sync_star(self) -> None:
+        self.star.setVisible(self.underMouse() or self.preview.hasFocus() or self.star.hasFocus())
 
 
 class FilterPanel(QWidget):
@@ -33,23 +69,24 @@ class FilterPanel(QWidget):
         self.clear_buttons = []
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setContentsMargins(0, 16, 0, 0)
         layout.setSpacing(8)
-        self.tabs = QTabBar()
-        self.tabs.setObjectName("filterTabs")
+        header = QVBoxLayout()
+        header.setContentsMargins(16, 0, 16, 0)
+        header.setSpacing(8)
+        layout.addLayout(header)
+        self.tabs = PanelTabBar()
         self.tabs.setAccessibleName("滤镜类别")
-        self.tabs.setExpanding(False)
-        self.tabs.setUsesScrollButtons(False)
         for label in ("滤镜", "人脸滤镜", "收藏"):
             self.tabs.addTab(label)
-        layout.addWidget(self.tabs)
+        header.addWidget(self.tabs)
 
         self.intensity = SliderRow("强度", 0, 100, 100)
         self.intensity.slider.valueChanged.connect(self.change_strength)
-        layout.addWidget(self.intensity)
+        header.addWidget(self.intensity)
         self.face_info = QLabel()
         self.face_info.setObjectName("filterHint")
-        layout.addWidget(self.face_info)
+        header.addWidget(self.face_info)
 
         self.pages = QStackedWidget()
         layout.addWidget(self.pages, 1)
@@ -68,12 +105,12 @@ class FilterPanel(QWidget):
             for title, presets in themes:
                 _, grid = self.make_group(page, title)
                 for index, preset in enumerate(presets):
-                    grid.addWidget(self.make_tile(preset), index // 3, index % 3)
+                    grid.addWidget(self.make_tile(preset), index // 2, index % 2)
             page.addStretch()
             self.pages.addWidget(DragScrollArea(content))
 
         content, page = self.make_page()
-        self.empty_favorites = QLabel("点击预设上的 ☆ 即可收藏。")
+        self.empty_favorites = QLabel("将鼠标移到滤镜上，点击 ☆ 收藏。")
         self.empty_favorites.setObjectName("filterHint")
         self.empty_favorites.setWordWrap(True)
         page.addWidget(self.empty_favorites)
@@ -92,54 +129,47 @@ class FilterPanel(QWidget):
     def make_page():
         content = QWidget()
         layout = QVBoxLayout(content)
-        layout.setContentsMargins(0, 0, 3, 0)
+        layout.setContentsMargins(16, 0, 16, 16)
         layout.setSpacing(8)
         return content, layout
 
     @staticmethod
     def make_group(page, title):
-        card = QWidget()
-        card.setObjectName("filterGroup")
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(7, 8, 7, 8)
+        group = QWidget()
+        layout = QVBoxLayout(group)
+        layout.setContentsMargins(0, 8, 0, 0)
         layout.setSpacing(7)
-        label = QLabel(title)
-        label.setObjectName("filterGroupTitle")
-        layout.addWidget(label)
+        layout.addWidget(panel_heading(title))
         grid = QGridLayout()
-        grid.setSpacing(5)
-        for column in range(3):
+        grid.setSpacing(6)
+        for column in range(2):
             grid.setColumnStretch(column, 1)
         layout.addLayout(grid)
-        page.addWidget(card)
-        return card, grid
+        page.addWidget(group)
+        return group, grid
 
     def make_tile(self, preset):
-        tile = QWidget()
-        tile.setObjectName("filterTile")
-        layout = QGridLayout(tile)
-        layout.setContentsMargins(0, 0, 0, 0)
         button = QToolButton()
         button.setObjectName("filterPreset")
         button.setCheckable(True)
         button.setText(preset.name)
         button.setToolTip(preset.name)
         button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-        button.setIconSize(QSize(52, 39))
+        button.setIconSize(QSize(*THUMBNAIL_SIZE))
         button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        button.setFixedHeight(73)
+        button.setFixedHeight(THUMBNAIL_SIZE[1] + 38)
+        button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         button.clicked.connect(lambda _: self.select_preset(preset.key, self.preset_mode(preset.key)))
-        layout.addWidget(button, 0, 0)
         self.tiles.setdefault(preset.key, []).append(button)
 
         star = QToolButton()
         star.setObjectName("filterFavorite")
         star.setCheckable(True)
         star.setFixedSize(22, 22)
+        star.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         star.clicked.connect(lambda checked: self.toggle_favorite(preset.key, checked))
-        layout.addWidget(star, 0, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight)
         self.favorite_buttons.setdefault(preset.key, []).append(star)
-        return tile
+        return FilterTile(button, star)
 
     @staticmethod
     def preset_mode(key):
@@ -156,15 +186,15 @@ class FilterPanel(QWidget):
                 button.setAccessibleName(label)
                 button.setToolTip(label)
         self.empty_favorites.setVisible(not self.favorites)
-        for mode, (card, grid) in enumerate(self.favorite_groups):
+        for mode, (group, grid) in enumerate(self.favorite_groups):
             while grid.count():
                 grid.takeAt(0).widget().hide()
             keys = [key for key in self.favorites if self.preset_mode(key) == mode]
             for index, key in enumerate(keys):
                 tile = self.favorite_tiles[key]
-                grid.addWidget(tile, index // 3, index % 3)
+                grid.addWidget(tile, index // 2, index % 2)
                 tile.show()
-            card.setVisible(bool(keys))
+            group.setVisible(bool(keys))
 
     def toggle_favorite(self, key, checked):
         if checked and key not in self.favorites:
