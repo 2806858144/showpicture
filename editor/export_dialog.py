@@ -9,12 +9,13 @@ from .worker import ExportPreviewTask
 
 
 class ExportDialog(QDialog):
-    def __init__(self, original, settings, pool, parent=None):
+    def __init__(self, original, settings, pool, parent=None, *, face_analysis=None):
         super().__init__(parent)
         self.setWindowTitle("导出图片")
         self.original = original
         self.settings = settings
         self.pool = pool
+        self.face_analysis = face_analysis
         self.image = None
         self.data = None
         self.task = None
@@ -76,7 +77,8 @@ class ExportDialog(QDialog):
         if self.task is not None:
             return
         self.pending_options = self.options()
-        self.task = ExportPreviewTask(self.original, self.settings, self.image, *self.pending_options)
+        self.task = ExportPreviewTask(self.original, self.settings, self.image, *self.pending_options,
+                                      face_analysis=self.face_analysis)
         self.task.signals.finished.connect(self.finish_preview)
         self.pool.start(self.task)
 

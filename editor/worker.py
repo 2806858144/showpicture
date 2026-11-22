@@ -2,8 +2,11 @@ import cv2
 from PySide6.QtCore import QBuffer, QIODevice, QObject, QRunnable, QSize, Qt, Signal
 from PySide6.QtGui import QImageReader
 
+from filters.presets import FACE_PRESETS, FilterSettings, thumbnail
 from fileio.images import encode_image, save_encoded, save_image, to_qimage
-from .pipeline import render_image
+from geometry.operations import resize_for_preview
+from portrait.beauty import beautify_faces
+from .pipeline import EditSettings, render_image
 
 
 class RenderSignals(QObject):
@@ -15,8 +18,40 @@ def brightness_histogram(rgb):
     return cv2.calcHist([gray], [0], None, [256], [0, 256]).ravel()
 
 
+class FaceThumbnailSignals(QObject):
+    finished = Signal(object, object)
+
+
+class FaceThumbnailTask(QRunnable):
+    def __init__(self, source, face_analysis):
+        super().__init__()
+        self.source = source
+        self.face_analysis = face_analysis
+        self.signals = FaceThumbnailSignals()
+
+    def run(self):
+        previews = {}
+        try:
+            image = resize_for_preview(self.source, 480)
+            height, width = image.shape[:2]
+            faces = self.face_analysis.for_frame(EditSettings(), width, height)
+            if len(faces):
+                x, y, w, h = max(faces, key=lambda face: face[2] * face[3])[:4]
+                left, right = max(0, int(x - w * 0.3)), min(width, int(x + w * 1.3))
+                top, bottom = max(0, int(y - h * 0.2)), min(height, int(y + h * 1.2))
+                if left < right and top < bottom:
+                    for key in FACE_PRESETS:
+                        filtered, _ = beautify_faces(image, 0, faces, face_filter=FilterSettings(key))
+                        previews[key] = to_qimage(thumbnail(filtered[top:bottom, left:right]))
+        except (cv2.error, OSError, ValueError):
+            # Presets remain usable if their optional thumbnails cannot be generated.
+            pass
+        self.signals.finished.emit(self.source, previews)
+
+
 class RenderTask(QRunnable):
-    def __init__(self, revision, original, settings, path=None, encoded=None, *, full_preview=False):
+    def __init__(self, revision, original, settings, path=None, encoded=None, *, full_preview=False,
+                 face_analysis=None):
         super().__init__()
         self.revision = revision
         self.original = original
@@ -24,6 +59,7 @@ class RenderTask(QRunnable):
         self.path = path
         self.encoded = encoded
         self.full_preview = full_preview
+        self.face_analysis = face_analysis
         self.signals = RenderSignals()
 
     def run(self):
@@ -36,6 +72,7 @@ class RenderTask(QRunnable):
                 result, faces = render_image(
                     self.original, self.settings, preview=self.path is None and not self.full_preview,
                     include_overlays=self.path is not None,
+                    face_analysis=self.face_analysis,
                 )
                 if self.path is None:
                     output = to_qimage(result), brightness_histogram(result)
@@ -52,20 +89,22 @@ class ExportPreviewSignals(QObject):
 
 
 class ExportPreviewTask(QRunnable):
-    def __init__(self, original, settings, image, image_format, quality):
+    def __init__(self, original, settings, image, image_format, quality, *, face_analysis=None):
         super().__init__()
         self.original = original
         self.settings = settings
         self.image = image
         self.image_format = image_format
         self.quality = quality
+        self.face_analysis = face_analysis
         self.signals = ExportPreviewSignals()
 
     def run(self):
         image = self.image
         try:
             if image is None:
-                rendered, _ = render_image(self.original, self.settings, preview=False)
+                rendered, _ = render_image(self.original, self.settings, preview=False,
+                                           face_analysis=self.face_analysis)
                 image = to_qimage(rendered)
             data = encode_image(image, self.image_format, self.quality)
             size = image.size()

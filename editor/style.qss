@@ -190,13 +190,13 @@ QWidget#canvasTextActions {
 #textEditor QPushButton#textFormat_underline {
     text-decoration: underline;
 }
-#textTabs::tab {
+#textTabs::tab, #filterTabs::tab {
     color: $muted;
     background: transparent;
     padding: 7px 11px;
     border-bottom: 2px solid transparent;
 }
-#textTabs::tab:hover {
+#textTabs::tab:hover, #filterTabs::tab:hover {
     background: $hover;
 }
 #textTabs::tab:disabled {
@@ -210,9 +210,54 @@ QLabel#textRequiredNotice {
     border-radius: 6px;
     padding: 9px 13px;
 }
-#textTabs::tab:selected {
+#textTabs::tab:selected, #filterTabs::tab:selected {
     color: $text;
     border-bottom-color: $accent;
+}
+QWidget#filterGroup {
+    background: $text_card;
+    border: 1px solid $text_card_border;
+    border-radius: 8px;
+}
+QWidget#filterTile, QLabel#filterGroupTitle {
+    background: transparent;
+}
+QLabel#filterGroupTitle {
+    font-weight: 700;
+}
+QLabel#filterHint {
+    color: $muted;
+}
+QToolButton#filterPreset {
+    background: $text_field;
+    color: $text;
+    border: 1px solid $text_field_border;
+    border-radius: 6px;
+    font-size: 9pt;
+    padding: 0;
+}
+QToolButton#filterPreset:hover {
+    background: $text_field_hover;
+}
+QToolButton#filterPreset:checked, QPushButton#filterClear:checked {
+    background: $text_selected;
+    color: $text_selected_label;
+    border-color: $accent;
+}
+QToolButton#filterPreset:focus, QToolButton#filterFavorite:focus {
+    border-color: $accent;
+}
+QToolButton#filterFavorite {
+    background: #262d35;
+    color: #ffffff;
+    border: 1px solid #59646d;
+    border-radius: 5px;
+    font-size: 10pt;
+    padding: 0;
+}
+QToolButton#filterFavorite:hover, QToolButton#filterFavorite:checked {
+    color: #ffda83;
+    border-color: #b38d44;
 }
 QPushButton, QComboBox, QLineEdit, QSpinBox {
     background: $control;

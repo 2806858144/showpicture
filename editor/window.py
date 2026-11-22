@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from fileio.images import load_image, to_array, to_qimage
+from filters.panel import FilterPanel
 from geometry.crop_dialog import CropDialog
 from geometry.operations import (
     Corrections, correct_geometry, crop_to_box, resize_for_preview, rotate_right_angles, rotation_matrix,
@@ -23,7 +24,7 @@ from tone.adjustments import auto_tone
 from tone.styles import LOOKS, ColorFeatures, match_style, record_style, restore_style
 from .preview import PreviewCanvas
 from .export_dialog import ExportDialog
-from .pipeline import FULL_FRAME, EditSettings, output_size
+from .pipeline import FULL_FRAME, EditSettings, FaceAnalysis, output_size
 from .theme import STYLESHEET, THEMES
 from .theme_transition import ThemeButton, ThemeReveal
 from .tool_navigation import ToolNavigation
@@ -38,6 +39,7 @@ class EditorWindow(QMainWindow):
         self.setAcceptDrops(True)
         self.preferences = QSettings("ShowPicture", "ShowPicture")
         self.original = None
+        self.face_analysis = None
         self.source_path = None
         self.original_preview = QImage()
         self.edited_preview = QImage()
@@ -253,6 +255,10 @@ class EditorWindow(QMainWindow):
         detail_layout.addStretch()
         self.add_panel(detail, "细节")
 
+        self.filters = FilterPanel(self.preferences, self.pool)
+        self.filters.changed.connect(self.schedule_preview)
+        self.add_panel(self.filters, "滤镜", scroll=False)
+
         self.default_text = TextSettings(position="居中", size=5)
         self.text = OverlayPanel(self.default_text, "双击编辑文字")
         self.text.changed.connect(self.schedule_preview)
@@ -303,8 +309,8 @@ class EditorWindow(QMainWindow):
         self.update_availability()
         self.update_status()
 
-    def add_panel(self, widget: QWidget, label: str) -> None:
-        self.tabs.addWidget(DragScrollArea(widget))
+    def add_panel(self, widget: QWidget, label: str, *, scroll: bool = True) -> None:
+        self.tabs.addWidget(DragScrollArea(widget) if scroll else widget)
         self.tool_navigation.addItem(label)
 
     def select_tool(self, index: int) -> None:
@@ -323,7 +329,7 @@ class EditorWindow(QMainWindow):
         panel = self.tabs.widget(index)
         if panel is None or not self.style().styleHint(QStyle.StyleHint.SH_Widget_Animation_Duration):
             return
-        self.tab_effect_widget = panel.viewport()
+        self.tab_effect_widget = panel.viewport() if isinstance(panel, DragScrollArea) else panel
         effect = QGraphicsOpacityEffect(self.tab_effect_widget)
         self.tab_effect_widget.setGraphicsEffect(effect)
         self.tab_animation.setTargetObject(effect)
@@ -437,6 +443,7 @@ class EditorWindow(QMainWindow):
             return
         self.canvas.finish_inline()
         self.original = original
+        self.face_analysis = FaceAnalysis(original)
         self.canvas.select_annotation(None)
         self.canvas.zoom = None
         self.picker.setChecked(False)
@@ -450,6 +457,7 @@ class EditorWindow(QMainWindow):
         self.gesture_start = None
         self.current_edits = EditSettings()
         self.apply_settings(self.current_edits)
+        self.filters.set_source(original, self.face_analysis)
         self.tone.set_histogram(brightness_histogram(to_array(thumbnail)))
         self.face_info.clear()
         self.update_availability()
@@ -475,6 +483,7 @@ class EditorWindow(QMainWindow):
             self.tone.set_settings(edits.tone)
             for row, value in zip(self.detail_controls, (edits.smooth, edits.sharpen, edits.dehaze, edits.beauty)):
                 row.slider.setValue(value)
+            self.filters.set_settings(edits.image_filter, edits.face_filter)
             self.text_layers = edits.texts
             self.active_text_index = min(self.active_text_index, max(0, len(edits.texts) - 1))
             self.text.set_settings(edits.texts[self.active_text_index] if edits.texts else self.default_text)
@@ -548,6 +557,7 @@ class EditorWindow(QMainWindow):
         text = self.text.settings()
         if layers:
             layers[self.active_text_index] = text
+        image_filter, face_filter = self.filters.settings()
         return EditSettings(
             rotation=self.rotation, crop=self.crop, tone=self.tone.settings(),
             smooth=self.smooth.slider.value(), sharpen=self.sharpen.slider.value(),
@@ -557,6 +567,7 @@ class EditorWindow(QMainWindow):
                                  self.flip_x.isChecked(), self.flip_y.isChecked()),
             rotation_angle=round((self.rotation_input.value() - self.rotation * 90 + 180) % 360 - 180, 2),
             crop_rotation_corners=self.crop_rotation_corners.isChecked(),
+            image_filter=image_filter, face_filter=face_filter,
         )
 
     def update_grid(self):
@@ -757,7 +768,7 @@ class EditorWindow(QMainWindow):
         if self.preview_task is None and not self.closing:
             self.preview_pending = True
             self.preview_task = RenderTask(self.revision, self.original, self.current_edits,
-                                           full_preview=full)
+                                           full_preview=full, face_analysis=self.face_analysis)
             self.preview_task.signals.finished.connect(self.finish_preview)
             self.pool.start(self.preview_task)
 
@@ -778,6 +789,8 @@ class EditorWindow(QMainWindow):
                 self.face_info.setText(f"检测到 {faces} 张人脸" if faces else "未检测到人脸")
             else:
                 self.face_info.clear()
+            if task.settings.face_filter == self.current_edits.face_filter:
+                self.filters.set_face_count(faces if task.settings.uses_face_filter() else None)
         if revision != self.revision:
             self.start_preview()
         elif (not error and not task.full_preview and self.canvas.zoom is not None
@@ -788,6 +801,7 @@ class EditorWindow(QMainWindow):
             self.preview_error = error
             if error:
                 self.face_info.clear()
+                self.filters.set_face_count(None)
             self.update_status()
 
     def show_image(self, compare: bool) -> None:
@@ -811,7 +825,8 @@ class EditorWindow(QMainWindow):
     def export_image(self) -> None:
         if self.original is None or self.export_task is not None:
             return
-        dialog = ExportDialog(self.original, self.current_edits, self.pool, self)
+        dialog = ExportDialog(self.original, self.current_edits, self.pool, self,
+                              face_analysis=self.face_analysis)
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
         image_format, _ = dialog.options()
         data = dialog.data
@@ -841,7 +856,8 @@ class EditorWindow(QMainWindow):
         picker.deleteLater()
 
     def export_to(self, path: str, data=None) -> None:
-        self.export_task = RenderTask(self.revision, self.original, self.settings(), path, encoded=data)
+        self.export_task = RenderTask(self.revision, self.original, self.settings(), path, encoded=data,
+                                      face_analysis=self.face_analysis)
         self.export_task.signals.finished.connect(self.finish_export)
         self.update_availability()
         self.clear_export_message()
