@@ -21,6 +21,11 @@ def tool_icon(index: int, color: str, pixel_ratio: float) -> QIcon:
         (((3, 4), (17, 4), (12, 10), (12, 15), (8, 17), (8, 10), (3, 4)),),
         (((4, 7), (4, 4), (16, 4), (16, 7)), ((10, 4), (10, 16)), ((7, 16), (13, 16))),
         (((12, 10), (17, 10)),),
+        (((8, 13), (12, 9), (16, 13), (12, 17), (8, 17), (8, 13)), ((10, 11), (14, 15)),
+         ((5, 3), (5, 7)), ((3, 5), (7, 5))),
+        (((6, 3), (3, 3), (3, 6)), ((14, 3), (17, 3), (17, 6)),
+         ((3, 14), (3, 17), (6, 17)), ((17, 14), (17, 17), (14, 17)),
+         ((6, 14), (7, 11), (13, 11), (14, 14))),
     )
     for line in outlines[index]:
         path = QPainterPath()
@@ -34,6 +39,8 @@ def tool_icon(index: int, color: str, pixel_ratio: float) -> QIcon:
     elif index == 5:
         painter.drawEllipse(3, 4, 14, 12)
         painter.drawEllipse(8, 8, 4, 4)
+    elif index == 7:
+        painter.drawEllipse(8, 5, 4, 4)
     painter.end()
     return QIcon(pixmap)
 

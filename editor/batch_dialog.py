@@ -8,24 +8,27 @@ from PySide6.QtWidgets import (
 )
 
 from fileio.images import IMAGE_FILTER
-from .batch_export import BatchExportTask, BatchOptions
+from .batch_export import BatchEntry, BatchExportTask, BatchOptions
 from .parameter_groups import ParameterGroups, group_names
 from .pipeline import EditSettings
 from .widgets import DropdownBox, StepSpinBox
 
 
 class BatchExportDialog(QDialog):
-    def __init__(self, pool, current, copied, styles, source_path, parent=None):
+    def __init__(self, pool, current, copied, styles, source_path, parent=None, *, queue=None):
         super().__init__(parent)
-        self.setWindowTitle("批量导出")
+        self.setWindowTitle("批量导出" if queue is None else "导出队列")
         self.resize(700, 640)
         self.pool = pool
         self.current = current
         self.copied = copied
+        self.queue = queue
+        self.exported = {}
         self.styles = [None, *(style for _, style in styles)]
         self.start_dir = str(source_path.parent) if source_path is not None else ""
         self.directory = None
         self.task = None
+        self.active_rows = []
         self.successes = self.failures = 0
 
         self.add_button = QPushButton("添加图片…")
@@ -36,6 +39,7 @@ class BatchExportDialog(QDialog):
         self.count.setObjectName("fileInfo")
         files_bar = QHBoxLayout()
         files_bar.addWidget(self.add_button)
+        self.add_button.setVisible(queue is None)
         files_bar.addWidget(self.remove_button)
         files_bar.addStretch()
         files_bar.addWidget(self.count)
@@ -91,7 +95,7 @@ class BatchExportDialog(QDialog):
         self.long_edge.setRange(0, 12000)
         self.long_edge.setSpecialValueText("保持原尺寸")
         self.long_edge.setSuffix(" 像素")
-        self.long_edge.setValue(2048)
+        self.long_edge.setValue(2048 if queue is None else 0)
         self.form.addRow("输出长边", self.long_edge)
         self.format = DropdownBox()
         self.format.setAccessibleName("文件格式")
@@ -147,9 +151,16 @@ class BatchExportDialog(QDialog):
         self.update_groups()
         self.update_format()
         self.update_naming()
+        if queue is not None:
+            for path in queue:
+                self.add_source(path)
         self.update_availability()
 
     def update_groups(self):
+        if self.queue is not None:
+            for field in (self.parameter_source, self.groups, self.copied_groups, self.style):
+                self.form.setRowVisible(field, False)
+            return
         source = self.parameter_source.currentData()
         self.form.setRowVisible(self.groups, source == "current")
         self.form.setRowVisible(self.copied_groups, source == "copied")
@@ -163,9 +174,9 @@ class BatchExportDialog(QDialog):
         self.form.setRowVisible(self.suffix, not sequence)
 
     def update_availability(self):
-        count = self.files.topLevelItemCount()
+        count = self.files.topLevelItemCount() if self.queue is None else len(self.queue)
         idle = self.task is None
-        self.count.setText(f"{count} 张图片")
+        self.count.setText(f"{count} 张图片" if self.queue is None else f"待导出 {count} 张")
         self.settings_panel.setEnabled(idle)
         self.add_button.setEnabled(idle)
         self.remove_button.setEnabled(idle and bool(self.files.selectedItems()))
@@ -181,20 +192,29 @@ class BatchExportDialog(QDialog):
             path = Path(filename).absolute()
             if str(path).casefold() in known:
                 continue
-            item = QTreeWidgetItem((path.name, "待处理"))
-            item.setData(0, Qt.ItemDataRole.UserRole, str(path))
-            item.setToolTip(0, str(path))
-            self.files.addTopLevelItem(item)
+            self.add_source(path)
             known.add(str(path).casefold())
         self.update_availability()
 
     def remove_files(self):
         for item in self.files.selectedItems():
+            if self.queue is not None:
+                self.queue.pop(self.source_for(item), None)
             self.files.takeTopLevelItem(self.files.indexOfTopLevelItem(item))
         self.update_availability()
 
+    def add_source(self, path):
+        item = QTreeWidgetItem((path.name, "待处理"))
+        item.setData(0, Qt.ItemDataRole.UserRole, str(path))
+        item.setToolTip(0, str(path))
+        self.files.addTopLevelItem(item)
+
+    @staticmethod
+    def source_for(item):
+        return Path(item.data(0, Qt.ItemDataRole.UserRole))
+
     def sources(self):
-        return tuple(Path(self.files.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole))
+        return tuple(self.source_for(self.files.topLevelItem(i))
                      for i in range(self.files.topLevelItemCount()))
 
     def select_directory(self):
@@ -206,8 +226,12 @@ class BatchExportDialog(QDialog):
             self.update_availability()
 
     def start_batch(self):
-        sources = self.sources()
-        if self.task is not None or not sources or self.directory is None:
+        if self.task is not None or self.directory is None:
+            return
+        rows = [self.files.topLevelItem(i) for i in range(self.files.topLevelItemCount())]
+        if self.queue is not None:
+            rows = [item for item in rows if self.source_for(item) in self.queue]
+        if not rows:
             return
         naming = self.naming.currentData()
         affix = self.prefix.text() if naming == "sequence" else self.suffix.text()
@@ -219,16 +243,23 @@ class BatchExportDialog(QDialog):
             self.summary.setText(str(error))
             self.summary.show()
             return
-        source = self.parameter_source.currentData()
-        parameters = {}
-        if source == "current":
-            parameters = self.groups.capture(self.current)
-        elif source == "copied":
-            parameters = self.copied
-        edits = replace(EditSettings(), **parameters)
+        sources = tuple(self.source_for(item) for item in rows)
+        if self.queue is None:
+            source = self.parameter_source.currentData()
+            parameters = {}
+            if source == "current":
+                parameters = self.groups.capture(self.current)
+            elif source == "copied":
+                parameters = self.copied
+            edits = replace(EditSettings(), **parameters)
+            entries = tuple(BatchEntry(path, edits) for path in sources)
+            style = self.styles[self.style.currentIndex()]
+        else:
+            entries = tuple(BatchEntry(path, self.queue[path]) for path in sources)
+            style = None
         self.successes = self.failures = 0
-        for index in range(len(sources)):
-            item = self.files.topLevelItem(index)
+        self.active_rows = rows
+        for item in rows:
             item.setText(1, "待处理")
             item.setToolTip(1, "")
         self.progress.setRange(0, len(sources))
@@ -237,30 +268,34 @@ class BatchExportDialog(QDialog):
         self.summary.setText("正在导出…")
         self.summary.show()
         self.close_button.setText("停止")
-        self.task = BatchExportTask(sources, edits, self.styles[self.style.currentIndex()], options)
+        self.task = BatchExportTask(entries, style, options)
         self.task.signals.item_finished.connect(self.finish_item)
         self.task.signals.finished.connect(self.finish_batch)
         self.update_availability()
         self.pool.start(self.task)
 
     def finish_item(self, index, destination, error):
-        item = self.files.topLevelItem(index)
+        item = self.active_rows[index]
         if error:
             self.failures += 1
             item.setText(1, f"失败 · {error}")
             item.setToolTip(1, f"{item.toolTip(0)}\n{error}")
         else:
             self.successes += 1
+            if self.queue is not None:
+                path = self.source_for(item)
+                self.exported[path] = self.queue.pop(path)
             item.setText(1, f"已导出 · {destination.name}")
             item.setToolTip(1, str(destination))
         self.progress.setValue(index + 1)
 
     def finish_batch(self, stopped, error):
         self.task = None
-        total = self.files.topLevelItemCount()
+        total = len(self.active_rows)
         remaining = total - self.successes - self.failures
         for index in range(total - remaining, total):
-            self.files.topLevelItem(index).setText(1, "未处理")
+            self.active_rows[index].setText(1, "未处理")
+        self.active_rows = []
         if error:
             self.summary.setText(f"无法批量导出 · {error}")
         else:

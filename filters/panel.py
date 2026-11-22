@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (
 
 from editor.widgets import DragScrollArea, PanelTabBar, SliderRow, panel_heading
 from editor.worker import FaceThumbnailTask
-from fileio.images import to_qimage
+from fileio.images import rgb_on_white, to_qimage
 from .presets import (
     FACE_PRESETS, FACE_THEMES, IMAGE_PRESETS, IMAGE_THEMES, THUMBNAIL_SIZE,
     FilterSettings, apply_image_filter, thumbnail,
@@ -270,7 +270,7 @@ class FilterPanel(QWidget):
     def set_source(self, source, face_analysis):
         self.source, self.face_analysis = source, face_analysis
         self.requested_thumbnails = False
-        sample = thumbnail(source)
+        sample = rgb_on_white(thumbnail(source))
         for key in IMAGE_PRESETS:
             self.set_icon(key, to_qimage(apply_image_filter(sample, FilterSettings(key))))
         original = to_qimage(sample)

@@ -1,3 +1,5 @@
+from functools import lru_cache
+
 from PySide6.QtCore import QEasingCurve, QEvent, QPointF, QPropertyAnimation, QRectF, QSignalBlocker, QTimer, Qt
 from PySide6.QtGui import QBrush, QColor, QCursor, QImage, QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QPolygonF
 from PySide6.QtWidgets import (
@@ -7,6 +9,17 @@ from PySide6.QtWidgets import (
 )
 
 from .theme import DARK
+
+
+@lru_cache(maxsize=4)
+def checkerboard_brush(light: str, dark: str) -> QBrush:
+    tile = QImage(16, 16, QImage.Format.Format_RGB32)
+    tile.fill(QColor(light))
+    painter = QPainter(tile)
+    painter.fillRect(8, 0, 8, 8, QColor(dark))
+    painter.fillRect(0, 8, 8, 8, QColor(dark))
+    painter.end()
+    return QBrush(tile)
 
 
 def panel_heading(title: str) -> QLabel:
@@ -271,8 +284,13 @@ class ImageCanvas(QWidget):
             self.paint_empty(painter)
         else:
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            painter.drawImage(self.image_rect(), self.image, QRectF(self.image.rect()))
+            self.paint_image(painter, self.image, self.image_rect())
             self.paint_overlay(painter)
+
+    def paint_image(self, painter, image, area):
+        if image.hasAlphaChannel():
+            painter.fillRect(area, checkerboard_brush(self.colors["checker_light"], self.colors["checker_dark"]))
+        painter.drawImage(area, image, QRectF(image.rect()))
 
     def paint_overlay(self, painter: QPainter) -> None:
         pass

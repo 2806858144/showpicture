@@ -58,11 +58,16 @@ class BatchSignals(QObject):
     finished = Signal(bool, str)
 
 
+@dataclass(frozen=True)
+class BatchEntry:
+    source: Path
+    edits: EditSettings
+
+
 class BatchExportTask(QRunnable):
-    def __init__(self, sources: tuple[Path, ...], edits: EditSettings, style, options: BatchOptions):
+    def __init__(self, entries: tuple[BatchEntry, ...], style, options: BatchOptions):
         super().__init__()
-        self.sources = sources
-        self.edits = edits
+        self.entries = entries
         self.style = style
         self.options = options
         self.stop = Event()
@@ -77,7 +82,8 @@ class BatchExportTask(QRunnable):
         except (OSError, RuntimeError, ValueError) as error:
             self.signals.finished.emit(False, str(error))
             return
-        for path in self.sources:
+        for entry in self.entries:
+            path = entry.source
             try:
                 if path.parent.resolve() == directory:
                     used.add(path.name.casefold())
@@ -85,13 +91,13 @@ class BatchExportTask(QRunnable):
                 # Report unreadable paths on their own rows when processing the images.
                 continue
 
-        for index, source in enumerate(self.sources):
+        for index, entry in enumerate(self.entries):
             if self.stop.is_set():
                 break
             try:
-                stem = options.stem_for(source, index)
+                stem = options.stem_for(entry.source, index)
                 destination = reserve_destination(options, stem, used)
-                data = self.encode_source(source)
+                data = self.encode_entry(entry)
                 while not self.stop.is_set():
                     try:
                         save_new_encoded(data, destination)
@@ -104,9 +110,9 @@ class BatchExportTask(QRunnable):
                 self.signals.item_finished.emit(index, None, str(error) or type(error).__name__)
         self.signals.finished.emit(self.stop.is_set(), "")
 
-    def encode_source(self, source: Path):
-        original = load_image(str(source))
-        edits = self.edits
+    def encode_entry(self, entry: BatchEntry):
+        original = load_image(str(entry.source))
+        edits = entry.edits
         if self.style is not None:
             tone = fit_style(color_analysis_image(original, edits), self.style)
             edits = replace(edits, tone=tone)

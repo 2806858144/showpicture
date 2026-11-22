@@ -1,5 +1,6 @@
 from collections import deque
 from dataclasses import replace
+from os.path import abspath
 from pathlib import Path
 import json
 import numpy as np
@@ -13,6 +14,9 @@ from PySide6.QtWidgets import (
     QStyle, QTextEdit, QVBoxLayout, QWidget,
 )
 
+from cutout.panel import CutoutPanel
+from detail.repair import MAX_BRUSH_DIAMETER, RepairStroke
+from detail.repair_brush import DEFAULT_BRUSH_DIAMETER
 from fileio.drafts import DRAFT_FILTER, DRAFT_SUFFIX, load_draft, save_draft
 from fileio.images import IMAGE_FILTER, format_file_size, load_image, to_array, to_qimage
 from filters.panel import FilterPanel
@@ -30,7 +34,7 @@ from .batch_dialog import BatchExportDialog
 from .parameter_groups import ParameterGroups, group_names
 from .preview import PreviewCanvas
 from .export_dialog import ExportDialog
-from .pipeline import FULL_FRAME, EditSettings, FaceAnalysis, color_analysis_image, output_size
+from .pipeline import FULL_FRAME, EditSettings, FaceAnalysis, color_analysis_image, output_size, source_projection
 from .preview_cache import PreviewCache
 from .theme import STYLESHEET, THEMES, apply_window_caption
 from .theme_transition import ThemeButton, ThemeReveal
@@ -39,7 +43,7 @@ from .widgets import (
     CompareButton, DefaultSlider, DragScrollArea, DropdownBox, DropdownButton, ElidedLabel, GeometryButton,
     OpenImageButton, SliderRow, panel_heading,
 )
-from .worker import RenderTask, brightness_histogram
+from .worker import CutoutTask, RenderTask, brightness_histogram
 
 
 FINE_ROTATION_LIMIT = 45
@@ -59,6 +63,8 @@ class EditorWindow(QMainWindow):
         self.draft_source_changed = False
         self.original_preview = QImage()
         self.edited_preview = QImage()
+        self.edited_composition = None
+        self.edited_full_preview = False
         self.split_frames = {}
         self.split_before = None
         self.rotation = 0
@@ -67,6 +73,8 @@ class EditorWindow(QMainWindow):
         self.revision = 0
         self.preview_task = None
         self.export_task = None
+        self.cutout_task = None
+        self.discard_cutout_result = False
         self.preview_pending = False
         self.preview_error = ""
         self.file_message = ""
@@ -76,8 +84,10 @@ class EditorWindow(QMainWindow):
         self.redo_history = deque(maxlen=60)
         self.current_edits = EditSettings()
         self.copied_parameters = {}
+        self.export_queue: dict[Path, EditSettings] = {}
         self.last_exported_edits = None
         self.text_layers = ()
+        self.repair_strokes = ()
         self.active_text_index = 0
         self.restoring = False
         self.gesture_start = None
@@ -135,6 +145,10 @@ class EditorWindow(QMainWindow):
         self.export_action = file_menu.addAction("导出图片…", self.export_image)
         self.export_action.setShortcut(QKeySequence("Ctrl+Shift+S"))
         self.batch_export_action = file_menu.addAction("批量导出…", self.open_batch_export)
+        file_menu.addSeparator()
+        self.enqueue_action = file_menu.addAction("加入导出队列", self.enqueue_current_image)
+        self.enqueue_action.setShortcut(QKeySequence("Ctrl+Shift+E"))
+        self.export_queue_action = file_menu.addAction("导出队列…", self.open_export_queue)
         edit_menu = QMenu("编辑", menu_bar)
         menu_bar.addMenu(edit_menu)
         self.undo_action = edit_menu.addAction("撤销", self.undo)
@@ -269,6 +283,24 @@ class EditorWindow(QMainWindow):
         self.canvas.mask_drag_started.connect(self.start_history_group)
         self.canvas.mask_moved.connect(self.local_tone.replace_active)
         self.canvas.mask_drag_finished.connect(self.end_history_group)
+        self.canvas.repair_completed.connect(self.add_repair_stroke)
+        repair = QWidget()
+        repair_layout = QVBoxLayout(repair)
+        repair_help = QLabel("点击或拖过污点，松开后应用修复。\n放大后按住 Shift 拖动可平移。\nCtrl+Z 撤销上一笔。")
+        repair_help.setObjectName("fileInfo")
+        repair_help.setWordWrap(True)
+        repair_layout.addWidget(repair_help)
+        self.repair_diameter = SliderRow("笔刷直径", 1, MAX_BRUSH_DIAMETER, DEFAULT_BRUSH_DIAMETER, suffix=" px")
+        self.repair_diameter.slider.setToolTip("按原图像素计量，随画布缩放显示。")
+        self.repair_diameter.slider.valueChanged.connect(self.canvas.set_repair_diameter)
+        repair_layout.addWidget(self.repair_diameter)
+        repair_layout.addStretch()
+        self.add_panel(repair, "污点修复")
+        self.repair_page = self.tabs.widget(self.tabs.count() - 1)
+        self.cutout = CutoutPanel()
+        self.cutout.requested.connect(self.start_cutout)
+        self.cutout.changed.connect(self.schedule_preview)
+        self.add_panel(self.cutout, "抠图换底")
         self.text_required_notice = QLabel("请先添加文本", self.canvas)
         self.text_required_notice.setObjectName("textRequiredNotice")
         self.text_required_notice.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -282,6 +314,8 @@ class EditorWindow(QMainWindow):
 
         self.sliders = self.tabs.findChildren(DefaultSlider)
         for slider in self.sliders:
+            if slider is self.repair_diameter.slider:
+                continue
             slider.sliderPressed.connect(self.start_history_group)
             slider.sliderReleased.connect(self.end_history_group)
         self.tone.curve.editing_started.connect(self.start_history_group)
@@ -518,6 +552,8 @@ class EditorWindow(QMainWindow):
                 details.append("有未导出的修改")
             if draft_unsaved:
                 details.append("有未保存到草稿的修改")
+            if self.export_queue.get(self.queue_source()) == self.current_edits:
+                details.append("当前编辑已加入导出队列")
             self.filename.setToolTip("\n".join(details))
         self.tabs.setEnabled(loaded)
         self.tool_navigation.setEnabled(loaded)
@@ -529,6 +565,9 @@ class EditorWindow(QMainWindow):
         self.copy_parameters_action.setEnabled(loaded)
         self.paste_parameters_action.setEnabled(loaded and bool(self.copied_parameters))
         self.batch_export_action.setEnabled(self.export_task is None)
+        self.enqueue_action.setEnabled(loaded)
+        self.export_queue_action.setText(f"导出队列（{len(self.export_queue)}）…")
+        self.export_queue_action.setEnabled(bool(self.export_queue) and self.export_task is None)
         self.save_draft_action.setEnabled(loaded)
         can_export = loaded and self.export_task is None
         self.export_button.setEnabled(can_export)
@@ -655,7 +694,9 @@ class EditorWindow(QMainWindow):
         return super().eventFilter(watched, event)
 
     def load_path(self, path: str) -> None:
-        if not self.confirm_leave_draft():
+        queued = self.export_queue.get(self.queue_source())
+        queued_current_edits = queued is not None and queued == self.settings() and not self.draft_source_changed
+        if not queued_current_edits and not self.confirm_leave_draft():
             return
         requested = Path(path).absolute()
         draft_path = None
@@ -681,6 +722,7 @@ class EditorWindow(QMainWindow):
             return
         self.canvas.finish_inline()
         self.canvas.end_mask_drag()
+        self.canvas.cancel_repair()
         self.original = original
         self.face_analysis = FaceAnalysis(original)
         self.preview_caches = {preview: PreviewCache(original, preview=preview) for preview in (True, False)}
@@ -694,6 +736,7 @@ class EditorWindow(QMainWindow):
         self.last_exported_edits = None
         self.original_preview = thumbnail
         self.edited_preview = self.original_preview
+        self.edited_composition = None
         self.split_frames.clear()
         self.split_before = None
         self.canvas.split_position = 0.5
@@ -723,6 +766,9 @@ class EditorWindow(QMainWindow):
     def reset_edits(self) -> None:
         self.canvas.finish_inline()
         self.canvas.end_mask_drag()
+        self.canvas.cancel_repair()
+        if self.cutout_task is not None and self.cutout_task.original is self.original:
+            self.discard_cutout_result = True
         self.apply_settings(EditSettings())
 
     def apply_settings(self, edits: EditSettings) -> None:
@@ -749,6 +795,8 @@ class EditorWindow(QMainWindow):
                 row.slider.setValue(value)
             self.filters.set_settings(edits.image_filter, edits.face_filter)
             self.local_tone.set_masks(edits.local_masks)
+            self.repair_strokes = edits.repair_strokes
+            self.cutout.set_settings(edits.cutout, source_has_alpha=self.original is not None and self.original.shape[2] == 4)
             self.text_layers = edits.texts
             self.active_text_index = min(self.active_text_index, max(0, len(edits.texts) - 1))
             self.text.set_settings(edits.texts[self.active_text_index] if edits.texts else self.default_text)
@@ -778,12 +826,14 @@ class EditorWindow(QMainWindow):
     def undo(self) -> None:
         self.canvas.finish_inline()
         self.canvas.end_mask_drag()
+        self.canvas.cancel_repair()
         self.end_history_group()
         self.restore_history(self.history, self.redo_history)
 
     def redo(self) -> None:
         self.canvas.finish_inline()
         self.canvas.end_mask_drag()
+        self.canvas.cancel_repair()
         self.end_history_group()
         self.restore_history(self.redo_history, self.history)
 
@@ -836,6 +886,8 @@ class EditorWindow(QMainWindow):
             crop_rotation_corners=self.crop_rotation_corners.isChecked(),
             image_filter=image_filter, face_filter=face_filter,
             local_masks=self.local_tone.masks,
+            repair_strokes=self.repair_strokes,
+            cutout=self.cutout.settings,
         )
 
     def update_grid(self):
@@ -847,12 +899,50 @@ class EditorWindow(QMainWindow):
             self.canvas.finish_inline()
             self.canvas.select_annotation(None)
         self.sync_local_mask()
+        self.sync_repair_tool()
         self.canvas.update()
 
     def sync_local_mask(self):
         active = not self.tabs.isHidden() and self.tabs.currentWidget() is self.local_tone_page
         mask = self.local_tone.active_mask() if active else None
         self.canvas.set_local_mask(mask, self.local_tone.coverage.isChecked())
+
+    def sync_repair_tool(self):
+        active = (self.original is not None and not self.tabs.isHidden() and self.tabs.currentWidget() is self.repair_page
+                  and not self.compare.comparing and not self.split_compare.isChecked())
+        size = QSize()
+        projection = None
+        if active and self.edited_composition == self.current_edits.composition_key():
+            height, width = self.original.shape[:2]
+            size = QSize(width, height)
+            projection = source_projection(width, height, self.current_edits, preview=not self.edited_full_preview)
+        self.canvas.set_repair_frame(active, size, projection)
+
+    def add_repair_stroke(self, stroke: RepairStroke):
+        self.repair_strokes = (*self.repair_strokes, stroke)
+        self.schedule_preview()
+
+    def start_cutout(self):
+        if self.original is None or self.cutout_task is not None:
+            return
+        self.discard_cutout_result = False
+        self.cutout_task = CutoutTask(self.original)
+        self.cutout_task.signals.finished.connect(self.finish_cutout)
+        self.cutout.set_busy(True)
+        self.update_status()
+        self.pool.start(self.cutout_task)
+
+    def finish_cutout(self, matte, error):
+        task = self.cutout_task
+        self.cutout_task = None
+        self.cutout.set_busy(False)
+        if task.original is self.original and not self.discard_cutout_result:
+            if error:
+                QMessageBox.warning(self, "抠图失败", error)
+            else:
+                edits = self.settings()
+                self.apply_settings(replace(edits, cutout=replace(edits.cutout, matte_png=matte)))
+        self.update_status()
 
     def toggle_picker(self, enabled):
         self.canvas.picking = enabled
@@ -1040,6 +1130,7 @@ class EditorWindow(QMainWindow):
             self.update_availability()
             if replace(edits, texts=previous.texts) == previous:
                 return
+        self.sync_repair_tool()
         self.revision += 1
         self.preview_pending = True
         self.preview_error = ""
@@ -1071,6 +1162,8 @@ class EditorWindow(QMainWindow):
         same_frame = task.original is self.original and composition == self.current_edits.composition_key()
         if same_frame and not error:
             self.edited_preview, histogram, before = output
+            self.edited_composition = composition
+            self.edited_full_preview = task.full_preview
             self.split_before = before if self.split_compare.isChecked() else None
             if self.split_before is not None:
                 self.split_frames[task.full_preview] = (composition, before)
@@ -1140,6 +1233,7 @@ class EditorWindow(QMainWindow):
             if compare and self.canvas.zoom is not None:
                 image = to_qimage(self.original)
         self.canvas.set_image(image)
+        self.sync_repair_tool()
         self.canvas.sync_inline()
         self.update_zoom_controls()
         if self.text_required_notice.isVisible():
@@ -1219,6 +1313,47 @@ class EditorWindow(QMainWindow):
         dialog.exec()
         dialog.deleteLater()
 
+    def queue_source(self) -> Path | None:
+        return Path(abspath(self.source_path)) if self.source_path is not None else None
+
+    def enqueue_current_image(self) -> None:
+        source = self.queue_source()
+        if source is None:
+            return
+        self.canvas.finish_inline()
+        updated = source in self.export_queue
+        self.export_queue[source] = self.settings()
+        self.update_availability()
+        action = "已更新队列中的参数" if updated else "已加入导出队列"
+        self.file_message = f"{action} · {len(self.export_queue)} 张待导出"
+        self.file_message_timer.start()
+        self.update_status()
+
+    def open_export_queue(self) -> None:
+        dialog = BatchExportDialog(self.pool, None, {}, (), self.source_path, self, queue=self.export_queue)
+        dialog.exec()
+        exported = dialog.exported.get(self.queue_source())
+        if exported is not None:
+            self.last_exported_edits = exported
+        self.update_availability()
+        dialog.deleteLater()
+
+    def confirm_close_queue(self) -> bool:
+        if not self.export_queue:
+            return True
+        buttons = QMessageBox.StandardButton
+        prompt = QMessageBox(
+            QMessageBox.Icon.Question, "退出 ShowPicture",
+            f"导出队列还有 {len(self.export_queue)} 张图片，退出后队列将清空。是否退出？",
+            buttons.Discard | buttons.Cancel, self,
+        )
+        prompt.button(buttons.Discard).setText("退出")
+        prompt.button(buttons.Cancel).setText("取消")
+        prompt.setDefaultButton(buttons.Cancel)
+        choice = buttons(prompt.exec())
+        prompt.deleteLater()
+        return choice == buttons.Discard
+
     def export_to(self, path: str, data=None, *, edits=None) -> None:
         edits = self.settings() if edits is None else edits
         self.export_task = RenderTask(self.revision, self.original, edits, path, encoded=data,
@@ -1248,11 +1383,13 @@ class EditorWindow(QMainWindow):
         self.update_status()
 
     def update_status(self) -> None:
-        busy = self.export_task is not None or self.preview_pending
+        busy = self.export_task is not None or self.preview_pending or self.cutout_task is not None
         if self.compare.comparing:
             message = "正在查看原图"
         elif self.export_task is not None:
             message = "正在导出图片…"
+        elif self.cutout_task is not None:
+            message = "正在本地抠图…"
         elif self.preview_pending:
             message = "正在更新预览…"
         elif self.preview_error:
@@ -1273,11 +1410,11 @@ class EditorWindow(QMainWindow):
         self.status_progress.setVisible(busy)
 
     def closeEvent(self, event) -> None:
-        if self.export_task is not None:
+        if self.export_task is not None or self.cutout_task is not None:
             self.update_status()
             event.ignore()
             return
-        if not self.confirm_leave_draft():
+        if not self.confirm_close_queue() or not self.confirm_leave_draft():
             event.ignore()
             return
         self.closing = True

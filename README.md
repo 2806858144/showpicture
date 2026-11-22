@@ -25,6 +25,16 @@ python -m venv .venv
 .\.venv\Scripts\python.exe main.py
 ```
 
+### 可选的本地抠图
+
+需要自动抠图时，在项目根目录补装 CPU 推理依赖。
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-cutout.txt
+```
+
+打开图片后选择右侧「抠图换底 → 抠出主体」。首次使用下载约 176 MB 的 U²-Net 模型，模型缓存完成后可离线抠图。可保留透明背景，也可选择纯色；抠图结果会随草稿保存。[rembg 模型说明](https://github.com/danielgatis/rembg#models)
+
 ## 已实现功能
 
 - **构图**：支持裁剪、旋转、拉直、镜像和透视校正。

@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from geometry.operations import resize_image
 from tone.adjustments import ToneSettings, apply_tone
 
 
@@ -78,4 +79,4 @@ def thumbnail(image: np.ndarray, width: int = THUMBNAIL_SIZE[0] * 2,
     crop_width = max(1, min(source_width, source_height * width // height))
     crop_height = max(1, min(source_height, source_width * height // width))
     x, y = (source_width - crop_width) // 2, (source_height - crop_height) // 2
-    return cv2.resize(image[y:y + crop_height, x:x + crop_width], (width, height), interpolation=cv2.INTER_AREA)
+    return resize_image(image[y:y + crop_height, x:x + crop_width], (width, height), cv2.INTER_AREA)

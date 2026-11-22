@@ -4,6 +4,7 @@ from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFontMetricsF, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QHBoxLayout, QPlainTextEdit, QToolButton, QWidget
 
+from detail.repair_brush import RepairBrush
 from overlay.annotations import TEXT_MAX_SIZE, annotation_layout, paint_annotation
 from tone.local_canvas import LocalMaskOverlay
 
@@ -51,6 +52,7 @@ class PreviewCanvas(ImageCanvas):
     mask_drag_started = Signal()
     mask_moved = Signal(object)
     mask_drag_finished = Signal()
+    repair_completed = Signal(object)
 
     def __init__(self, placeholder):
         super().__init__(placeholder)
@@ -67,6 +69,7 @@ class PreviewCanvas(ImageCanvas):
         self.annotations = ()
         self.show_annotations = True
         self.local_mask = LocalMaskOverlay()
+        self.repair = RepairBrush()
         self.annotation_drag = None
         self.annotation_resize = None
         self.selected_annotation = None
@@ -123,6 +126,25 @@ class PreviewCanvas(ImageCanvas):
 
     def local_mask_active(self):
         return self.show_annotations and not self.split_mode and self.local_mask.mask is not None
+
+    def set_repair_frame(self, active, source_size, mapping):
+        if mapping is None:
+            self.cancel_repair()
+        self.repair.set_frame(active, source_size, mapping)
+        self.update()
+
+    def set_repair_diameter(self, value):
+        self.repair.diameter = value
+        self.update()
+
+    def repair_point(self, position):
+        return self.repair.point_at(position, self.image_rect(), self.image.size())
+
+    def cancel_repair(self):
+        if self.repair.points or self.repair.hover is not None:
+            self.repair.cancel()
+            self.unsetCursor()
+            self.update()
 
     def set_split_preview(self, active, before):
         if active != self.split_mode:
@@ -386,6 +408,8 @@ class PreviewCanvas(ImageCanvas):
             self.set_zoom(max(self.MIN_ZOOM, min(self.MAX_ZOOM, value)), anchor)
 
     def wheelEvent(self, event):
+        if self.repair.points:
+            return
         if self.image.isNull() or self.source_size.isEmpty():
             return
         delta = event.angleDelta().y() or event.pixelDelta().y()
@@ -411,6 +435,21 @@ class PreviewCanvas(ImageCanvas):
             elif self.zoom is not None:
                 self.drag = event.position()
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            return
+        if self.repair.active:
+            if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                if self.zoom is not None:
+                    self.repair.hover = None
+                    self.drag = event.position()
+                    self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                    self.update()
+            else:
+                point = self.repair_point(event.position())
+                if point is not None:
+                    self.repair.points = [point]
+                    self.repair.hover = point
+                    self.setCursor(Qt.CursorShape.CrossCursor)
+                    self.update()
             return
         if self.picking:
             p = event.position() - area.topLeft()
@@ -443,6 +482,9 @@ class PreviewCanvas(ImageCanvas):
     def mouseDoubleClickEvent(self, event):
         area = self.image_rect()
         if event.button() == Qt.MouseButton.LeftButton and not self.picking and area.contains(event.position()):
+            if self.repair.active:
+                self.mousePressEvent(event)
+                return
             if self.split_mode:
                 if not self.split_at(event.position(), area):
                     self.set_zoom(1.0 if self.zoom is None else None, event.position())
@@ -466,6 +508,9 @@ class PreviewCanvas(ImageCanvas):
                 relative_x = (event.position().x() - visible.left()) / visible.width()
                 self.split_position = max(0.02, min(0.98, relative_x))
                 self.update()
+        elif self.repair.points:
+            self.repair.trace(self.repair_point(event.position()))
+            self.update()
         elif self.local_mask.drag is not None:
             area = self.image_rect()
             if not area.isEmpty():
@@ -487,6 +532,14 @@ class PreviewCanvas(ImageCanvas):
             self.offset = self.image_rect().center() - QRectF(self.rect()).center() + event.position() - self.drag
             self.drag = event.position()
             self.sync_inline()
+            self.update()
+        elif self.repair.active:
+            point = self.repair_point(event.position())
+            self.repair.hover = point
+            if point is None:
+                self.unsetCursor()
+            else:
+                self.setCursor(Qt.CursorShape.CrossCursor)
             self.update()
         elif not self.picking:
             area = self.image_rect()
@@ -512,6 +565,10 @@ class PreviewCanvas(ImageCanvas):
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
+            if self.repair.points:
+                self.repair.trace(self.repair_point(event.position()), final=True)
+                self.repair_completed.emit(self.repair.finish())
+                self.update()
             self.end_split_drag()
             self.end_annotation_drag()
             self.end_mask_drag()
@@ -521,6 +578,8 @@ class PreviewCanvas(ImageCanvas):
 
     def event(self, event):
         if event.type() == QEvent.Type.UngrabMouse:
+            if self.repair.points:
+                self.cancel_repair()
             self.end_split_drag()
             self.end_annotation_drag()
             self.end_mask_drag()
@@ -528,6 +587,20 @@ class PreviewCanvas(ImageCanvas):
         if event.type() == QEvent.Type.DevicePixelRatioChange:
             self.zoom_changed.emit()
         return handled
+
+    def leaveEvent(self, event):
+        if self.repair.hover is not None:
+            self.repair.hover = None
+            self.unsetCursor()
+            self.update()
+        super().leaveEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape and self.repair.points:
+            self.cancel_repair()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def end_annotation_drag(self):
         if self.annotation_drag is not None or self.annotation_resize is not None:
@@ -558,6 +631,8 @@ class PreviewCanvas(ImageCanvas):
                     painter.drawLine(QPointF(x, area.top()), QPointF(x, area.bottom()))
                     painter.drawLine(QPointF(area.left(), y), QPointF(area.right(), y))
         self.paint_annotations(painter, area)
+        if self.repair.active:
+            self.repair.paint(painter, area, self.image.size(), self.colors)
 
     def paint_split(self, painter, area):
         visible = area.intersected(QRectF(self.rect()))
@@ -569,7 +644,7 @@ class PreviewCanvas(ImageCanvas):
         # Both images use the same destination rectangle. Clipping only changes visibility.
         painter.save()
         painter.setClipRect(left)
-        painter.drawImage(area, self.split_before, QRectF(self.split_before.rect()))
+        self.paint_image(painter, self.split_before, area)
         painter.restore()
         painter.save()
         painter.setClipRect(right)

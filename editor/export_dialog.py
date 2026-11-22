@@ -1,12 +1,13 @@
 from PySide6.QtCore import QSize, QTimer, Qt
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QPainter, QPixmap
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QVBoxLayout,
 )
 
 from fileio.images import format_file_size
 from .pipeline import output_size
-from .widgets import DropdownBox, StepSpinBox
+from .theme import DARK
+from .widgets import DropdownBox, StepSpinBox, checkerboard_brush
 from .worker import ExportPreviewTask
 
 
@@ -18,6 +19,7 @@ class ExportDialog(QDialog):
         self.settings = settings
         self.pool = pool
         self.face_analysis = face_analysis
+        self.colors = getattr(parent, "colors", DARK)
         self.image = None
         self.data = None
         self.task = None
@@ -28,6 +30,8 @@ class ExportDialog(QDialog):
         self.format.setAccessibleName("文件格式")
         self.format.addItem("PNG", b"png")
         self.format.addItem("JPEG", b"jpeg")
+        if original.shape[2] == 4 or settings.cutout.matte_png:
+            self.format.setToolTip("PNG 保留透明区域，JPEG 使用白底。")
         self.quality = StepSpinBox()
         self.quality.setAccessibleName("JPEG 质量")
         self.quality.setRange(1, 100)
@@ -132,7 +136,15 @@ class ExportDialog(QDialog):
             self.size_label.setToolTip(error)
             return
         self.data = data
-        self.preview.setPixmap(QPixmap.fromImage(thumbnail))
+        if thumbnail.hasAlphaChannel():
+            pixmap = QPixmap(thumbnail.size())
+            painter = QPainter(pixmap)
+            painter.fillRect(pixmap.rect(), checkerboard_brush(self.colors["checker_light"], self.colors["checker_dark"]))
+            painter.drawImage(0, 0, thumbnail)
+            painter.end()
+        else:
+            pixmap = QPixmap.fromImage(thumbnail)
+        self.preview.setPixmap(pixmap)
         self.size_label.setText(f"约 {format_file_size(data.size())}")
         self.size_label.setToolTip(f"{data.size():,} 字节")
         self.save_button.setEnabled(True)

@@ -8,6 +8,7 @@ from typing import get_args, get_origin
 
 from PySide6.QtCore import QByteArray
 
+from cutout.matte import decode_matte
 from editor.pipeline import EditSettings
 from tone.adjustments import CURVE_X, HUE_BANDS
 from .images import save_encoded
@@ -15,7 +16,7 @@ from .images import save_encoded
 
 DRAFT_SUFFIX = ".showpicture"
 DRAFT_FILTER = f"ShowPicture 草稿 (*{DRAFT_SUFFIX})"
-DRAFT_VERSION = 2
+DRAFT_VERSION = 4
 
 
 def save_draft(path: Path, source: Path, edits: EditSettings) -> None:
@@ -40,7 +41,7 @@ def load_draft(path: Path) -> tuple[Path, EditSettings]:
             raise ValueError
     except (ValueError, RecursionError) as error:
         raise ValueError("草稿文件格式无效。") from error
-    if data["version"] not in (1, DRAFT_VERSION):
+    if data["version"] not in (1, 2, 3, DRAFT_VERSION):
         raise ValueError(f"当前版本无法读取格式版本为 {data['version']} 的草稿。")
 
     try:
@@ -48,8 +49,13 @@ def load_draft(path: Path) -> tuple[Path, EditSettings]:
         if not isinstance(source, str) or not source.strip() or "\0" in source:
             raise ValueError
         saved_edits = data["edits"]
-        if data["version"] == 1 and isinstance(saved_edits, dict):
-            saved_edits = {**saved_edits, "local_masks": []}
+        if isinstance(saved_edits, dict):
+            if data["version"] == 1:
+                saved_edits["local_masks"] = []
+            if data["version"] <= 2:
+                saved_edits["repair_strokes"] = []
+            if data["version"] <= 3:
+                saved_edits["cutout"] = {"matte_png": "", "color": None}
         edits = _decode(saved_edits, EditSettings)
         _validate_edits(edits)
     except (KeyError, ValueError) as error:
@@ -91,6 +97,12 @@ def _validate_edits(edits: EditSettings) -> None:
         raise ValueError
     if not all(mask.is_valid() for mask in edits.local_masks):
         raise ValueError
+    if not all(stroke.is_valid() for stroke in edits.repair_strokes):
+        raise ValueError
+    if edits.cutout.color is not None and not all(0 <= channel <= 255 for channel in edits.cutout.color):
+        raise ValueError
+    if edits.cutout.matte_png:
+        decode_matte(edits.cutout.matte_png)
     if len(edits.tone.channel_curves) != 3 or len(edits.tone.hsl) != len(HUE_BANDS):
         raise ValueError
     for curve in (edits.tone.curve, *edits.tone.channel_curves):

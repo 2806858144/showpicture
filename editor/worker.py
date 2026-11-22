@@ -2,8 +2,9 @@ import cv2
 from PySide6.QtCore import QBuffer, QIODevice, QObject, QRunnable, QSize, Qt, Signal
 from PySide6.QtGui import QImageReader
 
+from cutout.matte import estimate_matte
 from filters.presets import FACE_PRESETS, FilterSettings, thumbnail
-from fileio.images import encode_image, save_encoded, save_image, scale_image, to_qimage
+from fileio.images import encode_image, rgb_on_white, save_encoded, save_image, scale_image, to_qimage
 from geometry.operations import resize_for_preview
 from portrait.beauty import beautify_faces
 from .pipeline import EditSettings, render_composition, render_image
@@ -13,9 +14,29 @@ class RenderSignals(QObject):
     finished = Signal(int, object, int, str)
 
 
+class CutoutSignals(QObject):
+    finished = Signal(str, str)
+
+
+class CutoutTask(QRunnable):
+    def __init__(self, original):
+        super().__init__()
+        self.original = original
+        self.signals = CutoutSignals()
+
+    def run(self):
+        try:
+            matte = estimate_matte(self.original)
+        except Exception as error:
+            self.signals.finished.emit("", str(error) or type(error).__name__)
+        else:
+            self.signals.finished.emit(matte, "")
+
+
 def brightness_histogram(rgb):
+    mask = (rgb[..., 3] != 0).astype("uint8") if rgb.shape[2] == 4 else None
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-    return cv2.calcHist([gray], [0], None, [256], [0, 256]).ravel()
+    return cv2.calcHist([gray], [0], mask, [256], [0, 256]).ravel()
 
 
 class FaceThumbnailSignals(QObject):
@@ -32,7 +53,7 @@ class FaceThumbnailTask(QRunnable):
     def run(self):
         previews = {}
         try:
-            image = resize_for_preview(self.source, 480)
+            image = rgb_on_white(resize_for_preview(self.source, 480))
             height, width = image.shape[:2]
             faces = self.face_analysis.for_frame(EditSettings(), width, height)
             if len(faces):
@@ -121,14 +142,17 @@ class ExportPreviewTask(QRunnable):
             if size.width() > 480 or size.height() > 240:
                 size.scale(QSize(480, 240), Qt.AspectRatioMode.KeepAspectRatio)
                 size = size.expandedTo(QSize(1, 1))
-            buffer = QBuffer()
-            buffer.setData(data)
-            buffer.open(QIODevice.OpenModeFlag.ReadOnly)
-            reader = QImageReader(buffer, self.image_format)
-            reader.setScaledSize(size)
-            thumbnail = reader.read()
-            if thumbnail.isNull():
-                raise ValueError(reader.errorString())
+            if self.image_format == b"png" and output.hasAlphaChannel():
+                thumbnail = scale_image(output, size)
+            else:
+                buffer = QBuffer()
+                buffer.setData(data)
+                buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+                reader = QImageReader(buffer, self.image_format)
+                reader.setScaledSize(size)
+                thumbnail = reader.read()
+                if thumbnail.isNull():
+                    raise ValueError(reader.errorString())
             self.signals.finished.emit(image, data, thumbnail, "")
         except Exception as error:
             self.signals.finished.emit(image, None, None, str(error))

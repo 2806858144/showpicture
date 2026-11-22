@@ -3,8 +3,11 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 import numpy as np
+import cv2
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSaveFile, QSize, Qt
 from PySide6.QtGui import QColor, QImage, QImageReader, QImageWriter, QPainter
+
+from geometry.operations import resize_image
 
 
 IMAGE_FILTER = "图片 (*.jpg *.jpeg *.png *.bmp *.webp *.tif *.tiff);;所有文件 (*)"
@@ -19,15 +22,18 @@ def format_file_size(size: int) -> str:
 
 
 def to_array(image: QImage) -> np.ndarray:
-    rgb = image.convertToFormat(QImage.Format.Format_RGB888)
-    rows = np.frombuffer(rgb.constBits(), dtype=np.uint8).reshape(rgb.height(), rgb.bytesPerLine())
-    return rows[:, : rgb.width() * 3].reshape(rgb.height(), rgb.width(), 3).copy()
+    channels = 4 if image.hasAlphaChannel() else 3
+    pixel_format = QImage.Format.Format_RGBA8888 if channels == 4 else QImage.Format.Format_RGB888
+    pixels = image.convertToFormat(pixel_format)
+    rows = np.frombuffer(pixels.constBits(), dtype=np.uint8).reshape(pixels.height(), pixels.bytesPerLine())
+    return rows[:, :pixels.width() * channels].reshape(pixels.height(), pixels.width(), channels).copy()
 
 
-def to_qimage(rgb: np.ndarray) -> QImage:
-    rgb = np.ascontiguousarray(rgb)
-    height, width = rgb.shape[:2]
-    return QImage(rgb.data, width, height, rgb.strides[0], QImage.Format.Format_RGB888).copy()
+def to_qimage(image: np.ndarray) -> QImage:
+    pixels = np.ascontiguousarray(image)
+    height, width, channels = pixels.shape
+    pixel_format = QImage.Format.Format_RGBA8888 if channels == 4 else QImage.Format.Format_RGB888
+    return QImage(pixels.data, width, height, pixels.strides[0], pixel_format).copy()
 
 
 def load_image(path: str) -> np.ndarray:
@@ -36,14 +42,22 @@ def load_image(path: str) -> np.ndarray:
     image = reader.read()
     if image.isNull():
         raise ValueError(reader.errorString())
-    if image.hasAlphaChannel():
-        background = QImage(image.size(), QImage.Format.Format_RGB32)
-        background.fill(QColor("white"))
-        painter = QPainter(background)
-        painter.drawImage(0, 0, image)
-        painter.end()
-        image = background
     return to_array(image)
+
+
+def flatten_on_white(image: QImage) -> QImage:
+    if not image.hasAlphaChannel():
+        return image
+    background = QImage(image.size(), QImage.Format.Format_RGB32)
+    background.fill(QColor("white"))
+    painter = QPainter(background)
+    painter.drawImage(0, 0, image)
+    painter.end()
+    return background
+
+
+def rgb_on_white(image: np.ndarray) -> np.ndarray:
+    return to_array(flatten_on_white(to_qimage(image))) if image.shape[2] == 4 else image
 
 
 def save_image(image: np.ndarray, path: str) -> None:
@@ -60,6 +74,7 @@ def encode_image(image: QImage, image_format: bytes, quality: int) -> QByteArray
     writer = QImageWriter(buffer, image_format)
     if image_format == b"jpeg":
         writer.setQuality(quality)
+        image = flatten_on_white(image)
     if not writer.write(image):
         raise OSError(writer.errorString())
     return buffer.data()
@@ -68,6 +83,12 @@ def encode_image(image: QImage, image_format: bytes, quality: int) -> QByteArray
 def scale_image(image: QImage, dimensions: QSize) -> QImage:
     if image.size() == dimensions:
         return image
+    if dimensions.isEmpty():
+        raise ValueError("无法创建所选尺寸的输出图像。")
+    if image.hasAlphaChannel():
+        reducing = dimensions.width() <= image.width() and dimensions.height() <= image.height()
+        interpolation = cv2.INTER_AREA if reducing else cv2.INTER_LINEAR
+        return to_qimage(resize_image(to_array(image), (dimensions.width(), dimensions.height()), interpolation))
     result = image.scaled(dimensions, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
     if result.isNull():
         raise ValueError("无法创建所选尺寸的输出图像。")
