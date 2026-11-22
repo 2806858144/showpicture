@@ -177,3 +177,9 @@ def restore_style(image, record):
         return tone
     controls = [path for path in record["responses"] if path != "equalize"]
     return match_style(image, ColorFeatures(**record["target"]), tone, controls)
+
+
+def fit_style(image, style) -> ToneSettings:
+    if isinstance(style, ColorFeatures):
+        return match_style(image, style)
+    return restore_style(image, style)

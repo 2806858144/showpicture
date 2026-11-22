@@ -5,6 +5,7 @@ from PySide6.QtGui import QColor, QFontMetricsF, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QHBoxLayout, QPlainTextEdit, QToolButton, QWidget
 
 from overlay.annotations import TEXT_MAX_SIZE, annotation_layout, paint_annotation
+from tone.local_canvas import LocalMaskOverlay
 
 from .widgets import ImageCanvas
 
@@ -47,6 +48,9 @@ class PreviewCanvas(ImageCanvas):
     inline_changed = Signal(str)
     inline_started = Signal()
     inline_finished = Signal()
+    mask_drag_started = Signal()
+    mask_moved = Signal(object)
+    mask_drag_finished = Signal()
 
     def __init__(self, placeholder):
         super().__init__(placeholder)
@@ -54,10 +58,15 @@ class PreviewCanvas(ImageCanvas):
         self.zoom = None
         self.offset = QPointF()
         self.drag = None
+        self.split_mode = False
+        self.split_before = None
+        self.split_position = 0.5
+        self.split_dragging = False
         self.picking = False
         self.grid = False
         self.annotations = ()
         self.show_annotations = True
+        self.local_mask = LocalMaskOverlay()
         self.annotation_drag = None
         self.annotation_resize = None
         self.selected_annotation = None
@@ -104,6 +113,38 @@ class PreviewCanvas(ImageCanvas):
             self.select_annotation(None)
         self.sync_inline()
         self.update()
+
+    def set_local_mask(self, mask, coverage):
+        if mask is None:
+            self.end_mask_drag()
+        self.local_mask.mask = mask
+        self.local_mask.coverage = coverage
+        self.update()
+
+    def local_mask_active(self):
+        return self.show_annotations and not self.split_mode and self.local_mask.mask is not None
+
+    def set_split_preview(self, active, before):
+        if active != self.split_mode:
+            self.setToolTip("拖动分割线对比。滚轮缩放，拖动图片平移。" if active else
+                            "拖动内容调整位置，拖动选框角点调整字号。滚轮缩放画布。")
+        self.split_mode = active
+        self.split_before = before
+        if before is None:
+            self.end_split_drag()
+
+    def split_x(self, visible):
+        return visible.left() + visible.width() * self.split_position
+
+    def split_at(self, position, area):
+        visible = area.intersected(QRectF(self.rect()))
+        return (self.split_before is not None and visible.contains(position)
+                and abs(position.x() - self.split_x(visible)) <= 10)
+
+    def end_split_drag(self):
+        if self.split_dragging:
+            self.split_dragging = False
+            self.unsetCursor()
 
     def select_annotation(self, index):
         if index != self.selected_annotation:
@@ -175,7 +216,7 @@ class PreviewCanvas(ImageCanvas):
 
     def sync_text_actions(self):
         index = self.selected_annotation
-        if (self.show_annotations and not self.picking and index is not None
+        if (self.show_annotations and not self.split_mode and not self.picking and index is not None
                 and index < len(self.annotations) and not self.source_size.isEmpty()):
             area = self.image_rect()
             settings = self.display_annotation(index)
@@ -363,17 +404,30 @@ class PreviewCanvas(ImageCanvas):
         if not area.contains(event.position()):
             self.select_annotation(None)
             return
+        if self.split_mode:
+            if self.split_at(event.position(), area):
+                self.split_dragging = True
+                self.setCursor(Qt.CursorShape.SizeHorCursor)
+            elif self.zoom is not None:
+                self.drag = event.position()
+                self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            return
         if self.picking:
             p = event.position() - area.topLeft()
             self.sampled.emit(p.x() / area.width(), p.y() / area.height())
             return
-        corner = self.corner_at(event.position(), area)
+        mask_active = self.local_mask_active()
+        if mask_active and self.local_mask.start_drag(event.position(), area):
+            self.mask_drag_started.emit()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            return
+        corner = None if mask_active else self.corner_at(event.position(), area)
         if corner is not None:
             self.annotation_resize = (*corner, self.image_point(event.position(), area))
             self.annotation_drag_started.emit()
             self.setCursor(self.resize_cursor(corner[-1]))
             return
-        self.annotation_drag = self.annotation_at(event.position(), area)
+        self.annotation_drag = None if mask_active else self.annotation_at(event.position(), area)
         if self.annotation_drag is not None:
             self.select_annotation(self.annotation_drag[0])
             self.annotation_selected.emit(self.annotation_drag[0])
@@ -389,6 +443,14 @@ class PreviewCanvas(ImageCanvas):
     def mouseDoubleClickEvent(self, event):
         area = self.image_rect()
         if event.button() == Qt.MouseButton.LeftButton and not self.picking and area.contains(event.position()):
+            if self.split_mode:
+                if not self.split_at(event.position(), area):
+                    self.set_zoom(1.0 if self.zoom is None else None, event.position())
+                return
+            if self.local_mask_active():
+                if self.local_mask.handle_at(event.position(), area) is None:
+                    self.set_zoom(1.0 if self.zoom is None else None, event.position())
+                return
             if self.corner_at(event.position(), area) is not None:
                 return
             hit = self.annotation_at(event.position(), area)
@@ -398,7 +460,17 @@ class PreviewCanvas(ImageCanvas):
                 self.set_zoom(1.0 if self.zoom is None else None, event.position())
 
     def mouseMoveEvent(self, event):
-        if self.annotation_resize is not None:
+        if self.split_dragging:
+            visible = self.image_rect().intersected(QRectF(self.rect()))
+            if not visible.isEmpty():
+                relative_x = (event.position().x() - visible.left()) / visible.width()
+                self.split_position = max(0.02, min(0.98, relative_x))
+                self.update()
+        elif self.local_mask.drag is not None:
+            area = self.image_rect()
+            if not area.isEmpty():
+                self.mask_moved.emit(self.local_mask.move_drag(event.position(), area))
+        elif self.annotation_resize is not None:
             self.resize_annotation(event.position())
         elif self.annotation_drag is not None:
             index, grab_offset = self.annotation_drag
@@ -418,6 +490,18 @@ class PreviewCanvas(ImageCanvas):
             self.update()
         elif not self.picking:
             area = self.image_rect()
+            if self.split_mode:
+                if self.split_at(event.position(), area):
+                    self.setCursor(Qt.CursorShape.SizeHorCursor)
+                else:
+                    self.unsetCursor()
+                return
+            if self.local_mask_active():
+                if self.local_mask.handle_at(event.position(), area) is not None:
+                    self.setCursor(Qt.CursorShape.OpenHandCursor)
+                else:
+                    self.unsetCursor()
+                return
             corner = self.corner_at(event.position(), area)
             if corner is not None:
                 self.setCursor(self.resize_cursor(corner[-1]))
@@ -428,14 +512,18 @@ class PreviewCanvas(ImageCanvas):
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
+            self.end_split_drag()
             self.end_annotation_drag()
+            self.end_mask_drag()
         if self.drag is not None:
             self.drag = None
             self.unsetCursor()
 
     def event(self, event):
         if event.type() == QEvent.Type.UngrabMouse:
+            self.end_split_drag()
             self.end_annotation_drag()
+            self.end_mask_drag()
         handled = super().event(event)
         if event.type() == QEvent.Type.DevicePixelRatioChange:
             self.zoom_changed.emit()
@@ -448,8 +536,19 @@ class PreviewCanvas(ImageCanvas):
             self.unsetCursor()
             self.annotation_drag_finished.emit()
 
+    def end_mask_drag(self):
+        if self.local_mask.drag is not None:
+            self.local_mask.drag = None
+            self.unsetCursor()
+            self.mask_drag_finished.emit()
+
     def paint_overlay(self, painter):
         area = self.image_rect()
+        if self.split_before is not None:
+            self.paint_split(painter, area)
+            return
+        if self.local_mask_active():
+            self.local_mask.paint(painter, area, self.source_size, self.colors)
         if self.grid:
             for color, width in ((QColor(0, 0, 0, 100), 2), (QColor(255, 255, 255, 180), 1)):
                 painter.setPen(QPen(color, width))
@@ -458,16 +557,62 @@ class PreviewCanvas(ImageCanvas):
                     y = area.top() + area.height() * fraction
                     painter.drawLine(QPointF(x, area.top()), QPointF(x, area.bottom()))
                     painter.drawLine(QPointF(area.left(), y), QPointF(area.right(), y))
+        self.paint_annotations(painter, area)
+
+    def paint_split(self, painter, area):
+        visible = area.intersected(QRectF(self.rect()))
+        if visible.isEmpty():
+            return
+        x = self.split_x(visible)
+        left = QRectF(visible.left(), visible.top(), x - visible.left(), visible.height())
+        right = QRectF(x, visible.top(), visible.right() - x, visible.height())
+        # Both images use the same destination rectangle. Clipping only changes visibility.
+        painter.save()
+        painter.setClipRect(left)
+        painter.drawImage(area, self.split_before, QRectF(self.split_before.rect()))
+        painter.restore()
+        painter.save()
+        painter.setClipRect(right)
+        self.paint_annotations(painter, area)
+        painter.restore()
+
+        painter.save()
+        painter.setClipRect(visible)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        white = QColor("#ffffff")
+        dark = QColor(20, 24, 28, 210)
+        for color, width in ((dark, 3), (white, 1)):
+            painter.setPen(QPen(color, width))
+            painter.drawLine(QPointF(x, visible.top()), QPointF(x, visible.bottom()))
+        center = QPointF(x, visible.center().y())
+        painter.setBrush(dark)
+        painter.drawEllipse(center, 13, 13)
+        for direction in (-1, 1):
+            tip = center + QPointF(direction * 7, 0)
+            for vertical in (-4, 4):
+                painter.drawLine(tip, center + QPointF(direction * 3, vertical))
+
+        metrics = painter.fontMetrics()
+        for label, side, align_right in (("修前", left, False), ("修后", right, True)):
+            width, height = metrics.horizontalAdvance(label) + 16, metrics.height() + 8
+            if side.width() >= width + 20 and side.height() >= height + 20:
+                label_x = side.right() - width - 10 if align_right else side.left() + 10
+                badge = QRectF(label_x, side.top() + 10, width, height)
+                painter.fillRect(badge, dark)
+                painter.drawText(badge, Qt.AlignmentFlag.AlignCenter.value, label)
+        painter.restore()
+
+    def paint_annotations(self, painter, area):
         if not self.source_size.isEmpty() and self.show_annotations:
             painter.save()
-            painter.setClipRect(area)
+            painter.setClipRect(area, Qt.ClipOperation.IntersectClip)
             painter.translate(area.topLeft())
             painter.scale(area.width() / self.source_size.width(), area.height() / self.source_size.height())
             painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
             selection = None
             for index, settings, layout in self.annotation_layouts():
                 paint_annotation(painter, settings, layout, show_text=index != self.inline_index)
-                if index == self.selected_annotation:
+                if index == self.selected_annotation and not self.split_mode:
                     selection = layout[2]
             painter.restore()
 

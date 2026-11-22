@@ -1,8 +1,13 @@
+import os
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import numpy as np
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSaveFile
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSaveFile, QSize, Qt
 from PySide6.QtGui import QColor, QImage, QImageReader, QImageWriter, QPainter
+
+
+IMAGE_FILTER = "图片 (*.jpg *.jpeg *.png *.bmp *.webp *.tif *.tiff);;所有文件 (*)"
 
 
 def format_file_size(size: int) -> str:
@@ -60,6 +65,15 @@ def encode_image(image: QImage, image_format: bytes, quality: int) -> QByteArray
     return buffer.data()
 
 
+def scale_image(image: QImage, dimensions: QSize) -> QImage:
+    if image.size() == dimensions:
+        return image
+    result = image.scaled(dimensions, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+    if result.isNull():
+        raise ValueError("无法创建所选尺寸的输出图像。")
+    return result
+
+
 def save_encoded(data: QByteArray, path: str) -> None:
     file = QSaveFile(path)
     if not file.open(QIODevice.OpenModeFlag.WriteOnly):
@@ -70,3 +84,20 @@ def save_encoded(data: QByteArray, path: str) -> None:
         raise OSError(error)
     if not file.commit():
         raise OSError(file.errorString())
+
+
+def save_new_encoded(data: QByteArray, path: Path) -> None:
+    # Publish a complete file without replacing an existing name, even if another writer took it.
+    temporary = None
+    try:
+        with NamedTemporaryFile(dir=path.parent, prefix=".showpicture-", delete=False) as file:
+            temporary = Path(file.name)
+            file.write(bytes(data))
+        if os.name == "nt":
+            temporary.rename(path)
+            temporary = None
+        else:
+            os.link(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)

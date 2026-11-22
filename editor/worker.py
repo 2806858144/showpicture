@@ -3,10 +3,10 @@ from PySide6.QtCore import QBuffer, QIODevice, QObject, QRunnable, QSize, Qt, Si
 from PySide6.QtGui import QImageReader
 
 from filters.presets import FACE_PRESETS, FilterSettings, thumbnail
-from fileio.images import encode_image, save_encoded, save_image, to_qimage
+from fileio.images import encode_image, save_encoded, save_image, scale_image, to_qimage
 from geometry.operations import resize_for_preview
 from portrait.beauty import beautify_faces
-from .pipeline import EditSettings, render_image
+from .pipeline import EditSettings, render_composition, render_image
 
 
 class RenderSignals(QObject):
@@ -51,7 +51,7 @@ class FaceThumbnailTask(QRunnable):
 
 class RenderTask(QRunnable):
     def __init__(self, revision, original, settings, path=None, encoded=None, *, full_preview=False,
-                 face_analysis=None):
+                 face_analysis=None, preview_cache=None, split_comparison=False, before=None):
         super().__init__()
         self.revision = revision
         self.original = original
@@ -60,6 +60,9 @@ class RenderTask(QRunnable):
         self.encoded = encoded
         self.full_preview = full_preview
         self.face_analysis = face_analysis
+        self.preview_cache = preview_cache
+        self.split_comparison = split_comparison
+        self.before = before
         self.signals = RenderSignals()
 
     def run(self):
@@ -69,13 +72,18 @@ class RenderTask(QRunnable):
                 save_encoded(self.encoded, self.path)
                 output = self.path
             else:
+                preview = self.path is None and not self.full_preview
                 result, faces = render_image(
-                    self.original, self.settings, preview=self.path is None and not self.full_preview,
+                    self.original, self.settings, preview=preview,
                     include_overlays=self.path is not None,
                     face_analysis=self.face_analysis,
+                    preview_cache=self.preview_cache if self.path is None else None,
                 )
                 if self.path is None:
-                    output = to_qimage(result), brightness_histogram(result)
+                    before = self.before
+                    if self.split_comparison and before is None:
+                        before = to_qimage(render_composition(self.original, self.settings, preview=preview))
+                    output = to_qimage(result), brightness_histogram(result), before
                 else:
                     save_image(result, self.path)
                     output = self.path
@@ -107,10 +115,7 @@ class ExportPreviewTask(QRunnable):
                 rendered, _ = render_image(self.original, self.settings, preview=False,
                                            face_analysis=self.face_analysis)
                 image = to_qimage(rendered)
-            output = image
-            if output.size() != self.dimensions:
-                output = image.scaled(self.dimensions, Qt.AspectRatioMode.IgnoreAspectRatio,
-                                      Qt.TransformationMode.SmoothTransformation)
+            output = scale_image(image, self.dimensions)
             data = encode_image(output, self.image_format, self.quality)
             size = output.size()
             if size.width() > 480 or size.height() > 240:

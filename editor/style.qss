@@ -446,6 +446,36 @@ QStackedWidget#toolPages {
     background: $surface;
     border: 0;
 }
+QTreeWidget#batchFiles {
+    background: $surface;
+    border: 1px solid $border;
+    border-radius: 4px;
+}
+QTreeWidget#batchFiles::item {
+    padding: 4px 7px;
+}
+QTreeWidget#batchFiles::item:selected {
+    background: $text_selected;
+    color: $text_selected_label;
+}
+#batchFiles QHeaderView::section {
+    background: $toolbar;
+    color: $muted;
+    border: 0;
+    border-bottom: 1px solid $border;
+    padding: 5px 7px;
+}
+QProgressBar#batchProgress {
+    background: $disabled_surface;
+    color: $text;
+    border: 1px solid $border;
+    border-radius: 4px;
+    text-align: center;
+}
+QProgressBar#batchProgress::chunk {
+    background: $text_selected;
+    border-radius: 3px;
+}
 QListWidget#toolNavigation {
     background: $navigation;
     border: 0;

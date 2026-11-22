@@ -13,6 +13,8 @@ from geometry.operations import (
 from overlay.annotations import TextSettings, add_overlays
 from portrait.beauty import DETECTION_MAX_EDGE, beautify_faces, detect_faces, scale_faces
 from tone.adjustments import ToneSettings, apply_tone
+from tone.local import LocalMask, apply_local_tone
+from .preview_cache import PreviewCache
 
 
 FULL_FRAME = (0.0, 0.0, 1.0, 1.0)
@@ -34,9 +36,13 @@ class EditSettings:
     image_filter: FilterSettings = field(default_factory=FilterSettings)
     face_filter: FilterSettings = field(default_factory=FilterSettings)
     denoise: int = 0
+    local_masks: tuple[LocalMask, ...] = ()
 
     def uses_face_filter(self) -> bool:
         return bool(self.face_filter.strength and self.face_filter.preset_id in FACE_PRESETS)
+
+    def composition_key(self) -> tuple:
+        return self.rotation, self.crop, self.geometry, self.rotation_angle, self.crop_rotation_corners
 
 
 class FaceAnalysis:
@@ -47,7 +53,7 @@ class FaceAnalysis:
         self.faces = np.empty((0, 15), dtype=np.float32)
 
     def for_frame(self, edits: EditSettings, width: int, height: int) -> np.ndarray:
-        key = (edits.rotation, edits.crop, edits.geometry, edits.rotation_angle, edits.crop_rotation_corners)
+        key = edits.composition_key()
         with self.lock:
             if key != self.geometry_key:
                 # Analyze the same corrected source regardless of preview size or color edits.
@@ -66,19 +72,54 @@ def output_size(width: int, height: int, edits: EditSettings) -> tuple[int, int]
     return rotated_size(x2 - x1, y2 - y1, edits.rotation_angle, crop_corners=edits.crop_rotation_corners)
 
 
-def render_image(
-    original: np.ndarray, edits: EditSettings, *, preview: bool, include_overlays: bool = True,
-    face_analysis: FaceAnalysis | None = None,
-) -> tuple[np.ndarray, int]:
+def _compose_image(
+    original: np.ndarray, edits: EditSettings, preview: bool, *, max_preview_edge: int = 1200,
+) -> tuple[np.ndarray, float]:
     image = crop_to_box(rotate_right_angles(original, edits.rotation), edits.crop)
     max_edge = max(image.shape[:2])
     if preview:
-        image = resize_for_preview(image)
+        image = resize_for_preview(image, max_preview_edge)
     scale = max(image.shape[:2]) / max_edge
+    return correct_geometry(image, edits.geometry), scale
 
-    image = correct_geometry(image, edits.geometry)
-    image = reduce_noise(image, edits.denoise, scale)
-    image = remove_haze(image, edits.dehaze)
+
+def color_analysis_image(original: np.ndarray, edits: EditSettings) -> np.ndarray:
+    image, _ = _compose_image(original, edits, preview=True, max_preview_edge=800)
+    return image
+
+
+def render_composition(original: np.ndarray, edits: EditSettings, *, preview: bool) -> np.ndarray:
+    image, _ = _compose_image(original, edits, preview)
+    return rotate_image(image, edits.rotation_angle, crop_corners=edits.crop_rotation_corners)
+
+
+def _prepare_image(
+    original: np.ndarray, edits: EditSettings, preview: bool, cache: PreviewCache | None,
+) -> tuple[np.ndarray, float]:
+    composed = denoised = dehazed = None
+    scale = 1.0
+    if cache is not None:
+        if cache.original is not original or cache.preview != preview:
+            raise ValueError("预览缓存与当前图片或分辨率不匹配。")
+        key = ((edits.rotation, edits.crop, edits.geometry), edits.denoise, edits.dehaze)
+        (composed, denoised, dehazed), scale = cache.reuse(key)
+    if dehazed is not None:
+        return dehazed, scale
+    if denoised is None:
+        if composed is None:
+            composed, scale = _compose_image(original, edits, preview)
+        denoised = reduce_noise(composed, edits.denoise, scale)
+    dehazed = remove_haze(denoised, edits.dehaze)
+    if cache is not None:
+        cache.remember((composed, denoised, dehazed), scale)
+    return dehazed, scale
+
+
+def render_image(
+    original: np.ndarray, edits: EditSettings, *, preview: bool, include_overlays: bool = True,
+    face_analysis: FaceAnalysis | None = None, preview_cache: PreviewCache | None = None,
+) -> tuple[np.ndarray, int]:
+    image, scale = _prepare_image(original, edits, preview, preview_cache)
     image = apply_tone(image, edits.tone)
     image = apply_image_filter(image, edits.image_filter)
     image = apply_detail(image, edits.smooth, edits.sharpen, scale)
@@ -90,6 +131,9 @@ def render_image(
         height, width = image.shape[:2]
         faces = face_analysis.for_frame(edits, width, height)
         image, face_count = beautify_faces(image, edits.beauty, faces, face_filter=edits.face_filter)
+    if edits.local_masks:
+        height, width = original.shape[:2]
+        image = apply_local_tone(image, edits.local_masks, output_size(width, height, edits))
     if include_overlays:
         image = add_overlays(image, *edits.texts)
     return image, face_count

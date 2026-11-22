@@ -1,0 +1,103 @@
+import json
+import os
+from dataclasses import asdict, fields, is_dataclass
+from math import isfinite
+from pathlib import Path
+from types import UnionType
+from typing import get_args, get_origin
+
+from PySide6.QtCore import QByteArray
+
+from editor.pipeline import EditSettings
+from tone.adjustments import CURVE_X, HUE_BANDS
+from .images import save_encoded
+
+
+DRAFT_SUFFIX = ".showpicture"
+DRAFT_FILTER = f"ShowPicture 草稿 (*{DRAFT_SUFFIX})"
+DRAFT_VERSION = 2
+
+
+def save_draft(path: Path, source: Path, edits: EditSettings) -> None:
+    if path.suffix.lower() != DRAFT_SUFFIX:
+        raise ValueError(f"草稿文件需要使用 {DRAFT_SUFFIX} 扩展名。")
+    if path.resolve() == source.resolve():
+        raise ValueError("草稿文件与原图必须使用不同路径。")
+    try:
+        source_reference = os.path.relpath(source, path.parent)
+    except ValueError:
+        # Windows cannot express a relative path between different drives.
+        source_reference = str(source.absolute())
+    data = {"version": DRAFT_VERSION, "source": source_reference, "edits": asdict(edits)}
+    payload = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+    save_encoded(QByteArray(payload), str(path))
+
+
+def load_draft(path: Path) -> tuple[Path, EditSettings]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or type(data.get("version")) is not int:
+            raise ValueError
+    except (ValueError, RecursionError) as error:
+        raise ValueError("草稿文件格式无效。") from error
+    if data["version"] not in (1, DRAFT_VERSION):
+        raise ValueError(f"当前版本无法读取格式版本为 {data['version']} 的草稿。")
+
+    try:
+        source = data["source"]
+        if not isinstance(source, str) or not source.strip() or "\0" in source:
+            raise ValueError
+        saved_edits = data["edits"]
+        if data["version"] == 1 and isinstance(saved_edits, dict):
+            saved_edits = {**saved_edits, "local_masks": []}
+        edits = _decode(saved_edits, EditSettings)
+        _validate_edits(edits)
+    except (KeyError, ValueError) as error:
+        raise ValueError("草稿的原图路径或编辑参数无效。") from error
+    return path.parent / source, edits
+
+
+def _decode(value, annotation):
+    # JSON arrays must become tuples again for immutable settings and history comparisons.
+    origin = get_origin(annotation)
+    if is_dataclass(annotation) and isinstance(value, dict):
+        return annotation(**{
+            field.name: _decode(value[field.name], field.type) for field in fields(annotation)
+        })
+    if origin is tuple and isinstance(value, list):
+        element, *remaining = get_args(annotation)
+        if remaining == [Ellipsis]:
+            return tuple(_decode(item, element) for item in value)
+        types = (element, *remaining)
+        if len(value) == len(types):
+            return tuple(_decode(item, kind) for item, kind in zip(value, types))
+    if origin is UnionType:
+        element, _ = get_args(annotation)
+        return None if value is None else _decode(value, element)
+    if annotation is float and type(value) in (float, int) and abs(value) < 2 ** 31 and isfinite(value):
+        return float(value)
+    if type(value) is annotation and annotation in (bool, str):
+        return value
+    if annotation is int and type(value) is int and -(2 ** 31) <= value < 2 ** 31:
+        return value
+    raise ValueError
+
+
+def _validate_edits(edits: EditSettings) -> None:
+    left, top, right, bottom = edits.crop
+    if not (0 <= left < right <= 1 and 0 <= top < bottom <= 1):
+        raise ValueError
+    if not 0 <= edits.rotation < 4 or abs(edits.rotation_angle) > 360:
+        raise ValueError
+    if not all(mask.is_valid() for mask in edits.local_masks):
+        raise ValueError
+    if len(edits.tone.channel_curves) != 3 or len(edits.tone.hsl) != len(HUE_BANDS):
+        raise ValueError
+    for curve in (edits.tone.curve, *edits.tone.channel_curves):
+        if len(curve) != len(CURVE_X) or not all(0 <= level <= 255 for level in curve):
+            raise ValueError
+    for layer in edits.texts:
+        if layer.style.alignment not in ("left", "center", "right"):
+            raise ValueError
+        if layer.custom_position is not None and not all(0 <= point <= 1 for point in layer.custom_position):
+            raise ValueError

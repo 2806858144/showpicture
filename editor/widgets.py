@@ -166,10 +166,15 @@ class OpenImageButton(QToolButton):
 
 
 class CompareButton(QToolButton):
-    def __init__(self):
+    def __init__(self, *, split: bool = False):
         super().__init__()
-        self.setAccessibleName("对比原图")
-        self.setToolTip("按住此按钮或空格键查看原图，松开返回编辑效果")
+        self.setCheckable(split)
+        if split:
+            self.setAccessibleName("分割对比")
+            self.setToolTip("分割对比（左侧修前，右侧修后）")
+        else:
+            self.setAccessibleName("对比原图")
+            self.setToolTip("按住此按钮或空格键查看原图，松开返回编辑效果")
         self.setFixedSize(32, 32)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.comparing = False
@@ -180,11 +185,16 @@ class CompareButton(QToolButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.translate(self.width() / 2, self.height() / 2)
-        color = self.colors["accent_label" if self.comparing else "text"]
+        color = self.colors["accent_label" if self.comparing or self.isChecked() else "text"]
         if not self.isEnabled():
             color = self.colors["disabled_text"]
         painter.setPen(QPen(QColor(color), 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         painter.drawRoundedRect(QRectF(-8, -6, 16, 12), 2, 2)
+        if self.isCheckable():
+            painter.drawLine(QPointF(0, -8), QPointF(0, -2.5))
+            painter.drawLine(QPointF(0, 2.5), QPointF(0, 8))
+            painter.drawEllipse(QPointF(0, 0), 2.5, 2.5)
+            return
         painter.drawLine(QPointF(0, -8), QPointF(0, 8))
         painter.fillRect(QRectF(-5.5, -3.5, 3, 7), QColor(color))
 
