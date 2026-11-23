@@ -1,11 +1,11 @@
 from dataclasses import replace
 
-from PySide6.QtCore import QSignalBlocker, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import QColorDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from editor.widgets import DropdownBox
-from .matte import CutoutSettings
+from .matte import CutoutSettings, CutoutStage
 
 
 class CutoutPanel(QWidget):
@@ -16,7 +16,8 @@ class CutoutPanel(QWidget):
         super().__init__()
         self.settings = CutoutSettings()
         self.source_has_alpha = False
-        self.busy = False
+        self.stage = None
+        self.error = ""
         self.selected_color = (255, 255, 255)
         layout = QVBoxLayout(self)
 
@@ -24,8 +25,9 @@ class CutoutPanel(QWidget):
         self.start.setObjectName("primary")
         self.start.clicked.connect(lambda: self.requested.emit())
         layout.addWidget(self.start)
-        self.hint = QLabel("首次抠图需下载模型，之后可离线使用。")
+        self.hint = QLabel()
         self.hint.setObjectName("fileInfo")
+        self.hint.setTextFormat(Qt.TextFormat.PlainText)
         self.hint.setWordWrap(True)
         layout.addWidget(self.hint)
 
@@ -58,19 +60,44 @@ class CutoutPanel(QWidget):
             self.selected_color = settings.color
         self.sync_controls()
 
-    def set_busy(self, busy: bool):
-        self.busy = busy
+    @property
+    def busy(self) -> bool:
+        return self.stage is not None and not self.error
+
+    @property
+    def activity_text(self) -> str:
+        if self.stage is None:
+            return ""
+        return f"{self.stage.value}失败" if self.error else f"正在{self.stage.value}…"
+
+    def set_activity(self, stage: CutoutStage | None = None, *, error: str = "") -> None:
+        self.stage = stage
+        self.error = error
         self.sync_controls()
 
     def sync_controls(self):
         has_matte = bool(self.settings.matte_png)
-        self.start.setText("正在本地抠图…" if self.busy else "重新抠图" if has_matte else "抠出主体")
-        self.start.setEnabled(not self.busy)
-        self.hint.setVisible(not self.busy and not has_matte)
+        busy = self.busy
+        hint = ""
+        if self.error:
+            action = "重试抠图"
+            hint = f"{self.activity_text}。{self.error}"
+        elif busy:
+            action = self.activity_text
+            if self.stage is CutoutStage.DOWNLOAD_MODEL:
+                hint = "模型约 176 MB，下载完成后可离线使用。"
+        else:
+            action = "重新抠图" if has_matte else "抠出主体"
+            if not has_matte:
+                hint = "首次抠图需下载模型，之后可离线使用。"
+        self.start.setText(action)
+        self.start.setEnabled(not busy)
+        self.hint.setText(hint)
+        self.hint.setVisible(bool(hint))
         self.background_row.setVisible(self.source_has_alpha or has_matte)
-        self.background_row.setEnabled(not self.busy)
+        self.background_row.setEnabled(not busy)
         self.restore.setVisible(has_matte or self.settings.color is not None)
-        self.restore.setEnabled(not self.busy)
+        self.restore.setEnabled(not busy)
         with QSignalBlocker(self.mode):
             self.mode.setCurrentIndex(int(self.settings.color is not None))
         self.color.setVisible(self.settings.color is not None)

@@ -24,6 +24,7 @@ class BatchExportDialog(QDialog):
         self.copied = copied
         self.queue = queue
         self.exported = {}
+        self.failed = set()
         self.styles = [None, *(style for _, style in styles)]
         self.start_dir = str(source_path.parent) if source_path is not None else ""
         self.directory = None
@@ -199,7 +200,9 @@ class BatchExportDialog(QDialog):
     def remove_files(self):
         for item in self.files.selectedItems():
             if self.queue is not None:
-                self.queue.pop(self.source_for(item), None)
+                path = self.source_for(item)
+                self.queue.pop(path, None)
+                self.failed.discard(path)
             self.files.takeTopLevelItem(self.files.indexOfTopLevelItem(item))
         self.update_availability()
 
@@ -278,6 +281,8 @@ class BatchExportDialog(QDialog):
         item = self.active_rows[index]
         if error:
             self.failures += 1
+            if self.queue is not None:
+                self.failed.add(self.source_for(item))
             item.setText(1, f"失败 · {error}")
             item.setToolTip(1, f"{item.toolTip(0)}\n{error}")
         else:
@@ -285,6 +290,7 @@ class BatchExportDialog(QDialog):
             if self.queue is not None:
                 path = self.source_for(item)
                 self.exported[path] = self.queue.pop(path)
+                self.failed.discard(path)
             item.setText(1, f"已导出 · {destination.name}")
             item.setToolTip(1, str(destination))
         self.progress.setValue(index + 1)

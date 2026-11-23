@@ -3,8 +3,9 @@ from functools import lru_cache
 from PySide6.QtCore import QEasingCurve, QEvent, QPointF, QPropertyAnimation, QRectF, QSignalBlocker, QTimer, Qt
 from PySide6.QtGui import QBrush, QColor, QCursor, QImage, QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QPolygonF
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDoubleSpinBox, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QPushButton,
-    QScrollArea, QScrollBar, QSizePolicy, QSlider, QSpinBox, QStyle, QStyleOptionButton, QStyleOptionComboBox,
+    QAbstractScrollArea, QAbstractSpinBox, QApplication, QComboBox, QDoubleSpinBox, QGraphicsOpacityEffect,
+    QHBoxLayout, QLabel, QPushButton, QScrollArea, QScrollBar, QSizePolicy, QSlider, QSpinBox,
+    QStyle, QStyleOptionButton, QStyleOptionComboBox,
     QStyleOptionSlider, QStyleOptionSpinBox, QStylePainter, QTabBar, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -183,11 +184,11 @@ class CompareButton(QToolButton):
         super().__init__()
         self.setCheckable(split)
         if split:
-            self.setAccessibleName("分割对比")
-            self.setToolTip("分割对比（左侧修前，右侧修后）")
+            self.setAccessibleName("同构图对比（分割对比）")
+            self.setToolTip("同构图对比（分割对比）\n拖动分割线，左侧修前，右侧修后")
         else:
-            self.setAccessibleName("对比原图")
-            self.setToolTip("按住此按钮或空格键查看原图，松开返回编辑效果")
+            self.setAccessibleName("查看完整原图")
+            self.setToolTip("查看完整原图（含裁剪前画幅）\n按住按钮或空格键，松开返回编辑效果")
         self.setFixedSize(32, 32)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.comparing = False
@@ -526,6 +527,8 @@ class FloatingScrollBar(QScrollBar):
 
 
 class DragScrollArea(QScrollArea):
+    WHEEL_CONTROLS = (QSlider, QAbstractSpinBox, QComboBox)
+
     def __init__(self, content: QWidget):
         super().__init__()
         self.drag_targets = set()
@@ -539,12 +542,16 @@ class DragScrollArea(QScrollArea):
         scrollbar.valueChanged.connect(self.scrollbar_moved)
         self.setWidgetResizable(True)
         self.setWidget(content)
-        # Combo box popups are QObject children in separate windows. Keep their
-        # item viewports out of the panel's drag-to-scroll gesture.
+        # Keep combo popups and nested text/list viewports in charge of their own input.
         panel_widgets = (widget for widget in content.findChildren(QWidget) if content.isAncestorOf(widget))
         for widget in (self.viewport(), content, *panel_widgets):
+            parent = widget.parentWidget()
+            if parent is not self and isinstance(parent, QAbstractScrollArea) and widget is parent.viewport():
+                continue
             if type(widget) is QWidget or isinstance(widget, (QLabel, SliderRow)):
                 self.drag_targets.add(widget)
+                widget.installEventFilter(self)
+            elif isinstance(widget, self.WHEEL_CONTROLS):
                 widget.installEventFilter(self)
 
     def sync_scrollbar(self) -> None:
@@ -572,10 +579,21 @@ class DragScrollArea(QScrollArea):
         super().wheelEvent(event)
         self.floating_bar.reveal()
 
+    def scroll_parameter_wheel(self, event) -> bool:
+        scrollbar = self.verticalScrollBar()
+        if scrollbar.minimum() == scrollbar.maximum():
+            return False
+        self.wheelEvent(event)
+        # Keep the wheel on the panel even when it reaches the top or bottom.
+        event.accept()
+        return True
+
     def eventFilter(self, watched, event) -> bool:
+        event_type = event.type()
+        if event_type == QEvent.Type.Wheel and isinstance(watched, self.WHEEL_CONTROLS):
+            return self.scroll_parameter_wheel(event)
         if watched not in self.drag_targets:
             return super().eventFilter(watched, event)
-        event_type = event.type()
         scrollbar = self.verticalScrollBar()
         if event_type == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
             if scrollbar.maximum() > scrollbar.minimum():

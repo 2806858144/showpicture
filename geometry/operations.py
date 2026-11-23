@@ -5,6 +5,9 @@ import cv2
 import numpy as np
 
 
+CROP_RATIOS = ((1, 1), (4, 3), (16, 9), (3, 2))
+
+
 @dataclass(frozen=True)
 class Corrections:
     angle: float = 0

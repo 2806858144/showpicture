@@ -24,14 +24,18 @@ class ExportDialog(QDialog):
         self.data = None
         self.task = None
         self.pending_options = None
+        self.transparent_size = None
         self.closed = False
 
         self.format = DropdownBox()
         self.format.setAccessibleName("文件格式")
         self.format.addItem("PNG", b"png")
         self.format.addItem("JPEG", b"jpeg")
-        if original.shape[2] == 4 or settings.cutout.matte_png:
-            self.format.setToolTip("PNG 保留透明区域，JPEG 使用白底。")
+        self.jpeg_background_notice = QLabel("透明区域将填充为白色")
+        self.jpeg_background_notice.setObjectName("fileInfo")
+        format_options = QVBoxLayout()
+        format_options.addWidget(self.format)
+        format_options.addWidget(self.jpeg_background_notice)
         self.quality = StepSpinBox()
         self.quality.setAccessibleName("JPEG 质量")
         self.quality.setRange(1, 100)
@@ -63,7 +67,7 @@ class ExportDialog(QDialog):
         height, width = original.shape[:2]
         self.full_size = output_size(width, height, settings)
         self.form = QFormLayout()
-        self.form.addRow("文件格式", self.format)
+        self.form.addRow("文件格式", format_options)
         self.form.addRow("JPEG 质量", self.quality)
         self.form.addRow("输出尺寸", scale_options)
         self.form.addRow("文件大小", self.size_label)
@@ -100,15 +104,20 @@ class ExportDialog(QDialog):
         return image_format, quality, dimensions
 
     def schedule_preview(self) -> None:
-        self.form.setRowVisible(self.quality, self.format.currentData() == b"jpeg")
+        image_format, _, dimensions = self.options()
+        self.form.setRowVisible(self.quality, image_format == b"jpeg")
+        self.update_jpeg_notice(image_format, dimensions)
         self.custom_scale.setVisible(self.scale.currentData() is None)
-        width, height = self.options()[2]
+        width, height = dimensions
         self.dimensions.setText(f"{width} × {height} 像素")
         self.data = None
         self.save_button.setEnabled(False)
         self.size_label.setText("正在计算…")
         self.size_label.setToolTip("")
         self.timer.start()
+
+    def update_jpeg_notice(self, image_format, dimensions) -> None:
+        self.jpeg_background_notice.setVisible(image_format == b"jpeg" and dimensions == self.transparent_size)
 
     def prepare_preview(self) -> None:
         self.timer.stop()
@@ -120,12 +129,16 @@ class ExportDialog(QDialog):
         self.task.signals.finished.connect(self.finish_preview)
         self.pool.start(self.task)
 
-    def finish_preview(self, image, data, thumbnail, error) -> None:
+    def finish_preview(self, image, data, thumbnail, transparent, error) -> None:
         self.task = None
         if self.closed:
             return
         self.image = image
-        if self.pending_options != self.options():
+        if not error:
+            self.transparent_size = self.pending_options[2] if transparent else None
+        options = self.options()
+        self.update_jpeg_notice(options[0], options[2])
+        if self.pending_options != options:
             if not self.timer.isActive():
                 self.prepare_preview()
             return

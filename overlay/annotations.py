@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF
@@ -32,6 +32,7 @@ class TextSettings:
     color: str = "#ffffff"
     custom_position: tuple[float, float] | None = None
     style: TextStyle = TextStyle()
+    visible: bool = True
 
 
 def annotation_layout(settings: TextSettings, width: int, height: int):
@@ -97,6 +98,30 @@ def annotation_layout(settings: TextSettings, width: int, height: int):
     return font, [(baseline + point, line) for point, line in lines], ink.translated(baseline), space, offset, backdrop.translated(baseline)
 
 
+def place_new_annotation(settings, layers, width, height):
+    if settings.position != "居中" or settings.custom_position is not None:
+        return settings
+    _, _, box, space, *_ = annotation_layout(settings, width, height)
+    if space.y() <= 0:
+        return settings
+    gap = min(width, height) * 0.015
+    occupied = []
+    for layer in layers:
+        if layer.visible and layer.content.strip():
+            other = annotation_layout(layer, width, height)[2]
+            if other.left() < box.right() and other.right() > box.left():
+                occupied.append(other.adjusted(0, -gap, 0, gap))
+    if not any(box.intersects(other) for other in occupied):
+        return settings
+    candidates = [top for other in occupied for top in (other.bottom(), other.top() - box.height())]
+    for top in sorted(candidates, key=lambda top: (abs(top - box.top()), top < box.top())):
+        if 0 <= top <= space.y():
+            candidate = box.translated(0, top - box.top())
+            if not any(candidate.intersects(other) for other in occupied):
+                return replace(settings, position="自定义", custom_position=(0.5, top / space.y()))
+    return settings
+
+
 def paint_annotation(painter, settings, layout, *, show_text=True):
     font, lines, _, _, offset, backdrop = layout
     style = settings.style
@@ -122,16 +147,16 @@ def paint_annotation(painter, settings, layout, *, show_text=True):
 
 
 def add_overlays(image: np.ndarray, *annotations: TextSettings) -> np.ndarray:
-    if not any(settings.content.strip() for settings in annotations):
+    visible = tuple(settings for settings in annotations if settings.visible and settings.content.strip())
+    if not visible:
         return image
     canvas = to_qimage(image)
     width, height = canvas.width(), canvas.height()
     painter = QPainter(canvas)
     painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
     try:
-        for settings in annotations:
-            if settings.content.strip():
-                paint_annotation(painter, settings, annotation_layout(settings, width, height))
+        for settings in visible:
+            paint_annotation(painter, settings, annotation_layout(settings, width, height))
     finally:
         painter.end()
     return to_array(canvas)

@@ -56,6 +56,14 @@ def flatten_on_white(image: QImage) -> QImage:
     return background
 
 
+def has_transparency(image: QImage) -> bool:
+    if not image.hasAlphaChannel() or image.isNull():
+        return False
+    rgba = image.convertToFormat(QImage.Format.Format_RGBA8888)
+    rows = np.frombuffer(rgba.constBits(), dtype=np.uint8).reshape(rgba.height(), rgba.bytesPerLine())
+    return bool(rows[:, 3:rgba.width() * 4:4].min() < 255)
+
+
 def rgb_on_white(image: np.ndarray) -> np.ndarray:
     return to_array(flatten_on_white(to_qimage(image))) if image.shape[2] == 4 else image
 

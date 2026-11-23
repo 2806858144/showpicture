@@ -1,8 +1,11 @@
 from base64 import b64decode, b64encode
+from collections.abc import Callable
 from dataclasses import dataclass
+from enum import Enum
 from functools import lru_cache
 from os import cpu_count
 from struct import unpack_from
+from threading import Lock
 
 import cv2
 import numpy as np
@@ -13,6 +16,14 @@ from geometry.operations import resize_for_preview, resize_image
 
 MAX_MATTE_EDGE = 1024
 PNG_HEADER = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+MODEL_NAME = "u2net"
+_session_lock = Lock()
+
+
+class CutoutStage(Enum):
+    PREPARE_MODEL = "准备抠图模型"
+    DOWNLOAD_MODEL = "下载抠图模型"
+    INFERENCE = "本地抠图"
 
 
 @dataclass(frozen=True)
@@ -50,17 +61,30 @@ def _session():
     options = SessionOptions()
     options.intra_op_num_threads = min(4, cpu_count() or 1)
     options.inter_op_num_threads = 1
-    return new_session("u2net", sess_opts=options, providers=["CPUExecutionProvider"])
+    return new_session(MODEL_NAME, sess_opts=options, providers=["CPUExecutionProvider"])
 
 
-def estimate_matte(image: np.ndarray) -> str:
+def estimate_matte(image: np.ndarray, report_stage: Callable[[CutoutStage], None] | None = None) -> str:
+    if report_stage is not None:
+        report_stage(CutoutStage.PREPARE_MODEL)
     try:
         from rembg import remove
     except (ImportError, SystemExit) as error:
         raise RuntimeError("请先在项目虚拟环境安装 requirements-cutout.txt，然后重试。") from error
 
+    with _session_lock:
+        if report_stage is not None and _session.cache_info().currsize == 0:
+            from rembg.sessions.u2net import U2netSession
+
+            if U2netSession.resolve_existing(f"{MODEL_NAME}.onnx") is None:
+                report_stage(CutoutStage.DOWNLOAD_MODEL)
+                U2netSession.download_models()
+                report_stage(CutoutStage.PREPARE_MODEL)
+        session = _session()
+    if report_stage is not None:
+        report_stage(CutoutStage.INFERENCE)
     sample = rgb_on_white(resize_for_preview(image, MAX_MATTE_EDGE))
-    cutout = np.asarray(remove(sample, session=_session(), alpha_matting=True))
+    cutout = np.asarray(remove(sample, session=session, alpha_matting=True))
     if cutout.shape != (*sample.shape[:2], 4) or not cutout[..., 3].any():
         raise ValueError("没有识别到可用的主体。可以尝试轮廓更清楚的图片。")
     # Keep the estimated foreground colors for soft edges and compress the invisible background.

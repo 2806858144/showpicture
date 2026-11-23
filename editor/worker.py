@@ -4,7 +4,7 @@ from PySide6.QtGui import QImageReader
 
 from cutout.matte import estimate_matte
 from filters.presets import FACE_PRESETS, FilterSettings, thumbnail
-from fileio.images import encode_image, rgb_on_white, save_encoded, save_image, scale_image, to_qimage
+from fileio.images import encode_image, has_transparency, rgb_on_white, save_encoded, save_image, scale_image, to_qimage
 from geometry.operations import resize_for_preview
 from portrait.beauty import beautify_faces
 from .pipeline import EditSettings, render_composition, render_image
@@ -15,6 +15,7 @@ class RenderSignals(QObject):
 
 
 class CutoutSignals(QObject):
+    stage_changed = Signal(object)
     finished = Signal(str, str)
 
 
@@ -26,7 +27,7 @@ class CutoutTask(QRunnable):
 
     def run(self):
         try:
-            matte = estimate_matte(self.original)
+            matte = estimate_matte(self.original, self.signals.stage_changed.emit)
         except Exception as error:
             self.signals.finished.emit("", str(error) or type(error).__name__)
         else:
@@ -114,7 +115,7 @@ class RenderTask(QRunnable):
 
 
 class ExportPreviewSignals(QObject):
-    finished = Signal(object, object, object, str)
+    finished = Signal(object, object, object, bool, str)
 
 
 class ExportPreviewTask(QRunnable):
@@ -153,6 +154,6 @@ class ExportPreviewTask(QRunnable):
                 thumbnail = reader.read()
                 if thumbnail.isNull():
                     raise ValueError(reader.errorString())
-            self.signals.finished.emit(image, data, thumbnail, "")
+            self.signals.finished.emit(image, data, thumbnail, has_transparency(output), "")
         except Exception as error:
-            self.signals.finished.emit(image, None, None, str(error))
+            self.signals.finished.emit(image, None, None, False, str(error))

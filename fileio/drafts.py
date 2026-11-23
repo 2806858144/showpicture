@@ -10,13 +10,14 @@ from PySide6.QtCore import QByteArray
 
 from cutout.matte import decode_matte
 from editor.pipeline import EditSettings
+from geometry.operations import CROP_RATIOS
 from tone.adjustments import CURVE_X, HUE_BANDS
 from .images import save_encoded
 
 
 DRAFT_SUFFIX = ".showpicture"
 DRAFT_FILTER = f"ShowPicture 草稿 (*{DRAFT_SUFFIX})"
-DRAFT_VERSION = 4
+DRAFT_VERSION = 5
 
 
 def save_draft(path: Path, source: Path, edits: EditSettings) -> None:
@@ -41,7 +42,7 @@ def load_draft(path: Path) -> tuple[Path, EditSettings]:
             raise ValueError
     except (ValueError, RecursionError) as error:
         raise ValueError("草稿文件格式无效。") from error
-    if data["version"] not in (1, 2, 3, DRAFT_VERSION):
+    if not 1 <= data["version"] <= DRAFT_VERSION:
         raise ValueError(f"当前版本无法读取格式版本为 {data['version']} 的草稿。")
 
     try:
@@ -56,6 +57,13 @@ def load_draft(path: Path) -> tuple[Path, EditSettings]:
                 saved_edits["repair_strokes"] = []
             if data["version"] <= 3:
                 saved_edits["cutout"] = {"matte_png": "", "color": None}
+            if data["version"] <= 4:
+                saved_edits.setdefault("crop_ratio", None)
+                texts = saved_edits.get("texts")
+                if isinstance(texts, list):
+                    for layer in texts:
+                        if isinstance(layer, dict):
+                            layer.setdefault("visible", True)
         edits = _decode(saved_edits, EditSettings)
         _validate_edits(edits)
     except (KeyError, ValueError) as error:
@@ -92,6 +100,8 @@ def _decode(value, annotation):
 def _validate_edits(edits: EditSettings) -> None:
     left, top, right, bottom = edits.crop
     if not (0 <= left < right <= 1 and 0 <= top < bottom <= 1):
+        raise ValueError
+    if edits.crop_ratio is not None and tuple(sorted(edits.crop_ratio, reverse=True)) not in CROP_RATIOS:
         raise ValueError
     if not 0 <= edits.rotation < 4 or abs(edits.rotation_angle) > 360:
         raise ValueError

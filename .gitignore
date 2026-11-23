@@ -5,3 +5,4 @@ build/
 dist/
 *.dist/
 /vertify/
+/audit_showpicture.py

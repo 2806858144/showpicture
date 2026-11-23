@@ -43,6 +43,7 @@ class EditSettings:
     local_masks: tuple[LocalMask, ...] = ()
     repair_strokes: tuple[RepairStroke, ...] = ()
     cutout: CutoutSettings = field(default_factory=CutoutSettings)
+    crop_ratio: tuple[int, int] | None = None
 
     def uses_face_filter(self) -> bool:
         return bool(self.face_filter.strength and self.face_filter.preset_id in FACE_PRESETS)

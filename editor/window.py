@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QStyle, QTextEdit, QVBoxLayout, QWidget,
 )
 
+from cutout.matte import CutoutStage
 from cutout.panel import CutoutPanel
 from detail.repair import MAX_BRUSH_DIAMETER, RepairStroke
 from detail.repair_brush import DEFAULT_BRUSH_DIAMETER
@@ -24,7 +25,7 @@ from geometry.crop_dialog import CropDialog
 from geometry.operations import (
     Corrections, resize_for_preview, rotate_right_angles, rotation_matrix,
 )
-from overlay.annotations import TextSettings
+from overlay.annotations import TextSettings, place_new_annotation
 from overlay.panel import OverlayPanel
 from tone.local_panel import LocalTonePanel
 from tone.panel import TonePanel
@@ -47,6 +48,8 @@ from .worker import CutoutTask, RenderTask, brightness_histogram
 
 
 FINE_ROTATION_LIMIT = 45
+COMPACT_NAVIGATION_WIDTH = 950
+REPAIR_HELP = "点击或拖过污点，松开后应用修复。\n放大后按住 Shift 拖动可平移。\nCtrl+Z 撤销上一笔。"
 
 
 class EditorWindow(QMainWindow):
@@ -70,6 +73,7 @@ class EditorWindow(QMainWindow):
         self.rotation = 0
         self.straighten_angle = 0
         self.crop = FULL_FRAME
+        self.crop_ratio = None
         self.revision = 0
         self.preview_task = None
         self.export_task = None
@@ -271,6 +275,9 @@ class EditorWindow(QMainWindow):
         self.text.add_requested.connect(self.add_text_layer)
         self.text.template_requested.connect(self.add_template_layer)
         self.text.text_required.connect(self.show_text_required_notice)
+        self.text.layer_requested.connect(self.select_layer_from_panel)
+        self.text.layer_visibility_changed.connect(self.set_text_layer_visibility)
+        self.text.layer_move_requested.connect(self.move_text_layer)
         self.text.style_edit_started.connect(self.start_history_group)
         self.text.style_edit_finished.connect(self.end_history_group)
         self.add_panel(self.text, "文字")
@@ -286,10 +293,10 @@ class EditorWindow(QMainWindow):
         self.canvas.repair_completed.connect(self.add_repair_stroke)
         repair = QWidget()
         repair_layout = QVBoxLayout(repair)
-        repair_help = QLabel("点击或拖过污点，松开后应用修复。\n放大后按住 Shift 拖动可平移。\nCtrl+Z 撤销上一笔。")
-        repair_help.setObjectName("fileInfo")
-        repair_help.setWordWrap(True)
-        repair_layout.addWidget(repair_help)
+        self.repair_help = QLabel(REPAIR_HELP)
+        self.repair_help.setObjectName("fileInfo")
+        self.repair_help.setWordWrap(True)
+        repair_layout.addWidget(self.repair_help)
         self.repair_diameter = SliderRow("笔刷直径", 1, MAX_BRUSH_DIAMETER, DEFAULT_BRUSH_DIAMETER, suffix=" px")
         self.repair_diameter.slider.setToolTip("按原图像素计量，随画布缩放显示。")
         self.repair_diameter.slider.valueChanged.connect(self.canvas.set_repair_diameter)
@@ -448,6 +455,8 @@ class EditorWindow(QMainWindow):
     def set_tool_panel_visible(self, visible: bool) -> None:
         self.tabs.setVisible(visible)
         self.tool_navigation.set_active_tool(self.tabs.currentIndex(), visible)
+        if visible and self.tabs.currentWidget() is self.repair_page:
+            self.split_compare.setChecked(False)
         self.update_grid()
 
     def clear_tab_effect(self) -> None:
@@ -487,6 +496,7 @@ class EditorWindow(QMainWindow):
         if hasattr(self, "theme_reveal"):
             self.theme_reveal.clear()
         super().resizeEvent(event)
+        self.tool_navigation.set_compact(event.size().width() < COMPACT_NAVIGATION_WIDTH)
         if hasattr(self, "text_required_notice") and self.text_required_notice.isVisible():
             self.position_text_required_notice()
 
@@ -686,7 +696,8 @@ class EditorWindow(QMainWindow):
                     and isinstance(watched, QWidget) and watched.window() is self
                     and QApplication.activePopupWidget() is None):
                 focus = QApplication.focusWidget()
-                if (not isinstance(focus, (QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox, QComboBox))
+                if (focus is not self.text.layer_list
+                        and not isinstance(focus, (QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox, QComboBox))
                         and (not isinstance(focus, QAbstractButton) or focus is self.compare)):
                     self.compare_key_held = True
                     self.update_comparison()
@@ -723,6 +734,8 @@ class EditorWindow(QMainWindow):
         self.canvas.finish_inline()
         self.canvas.end_mask_drag()
         self.canvas.cancel_repair()
+        if self.cutout.error:
+            self.cutout.set_activity()
         self.original = original
         self.face_analysis = FaceAnalysis(original)
         self.preview_caches = {preview: PreviewCache(original, preview=preview) for preview in (True, False)}
@@ -769,6 +782,9 @@ class EditorWindow(QMainWindow):
         self.canvas.cancel_repair()
         if self.cutout_task is not None and self.cutout_task.original is self.original:
             self.discard_cutout_result = True
+        elif self.cutout.error:
+            self.cutout.set_activity()
+            self.clear_file_message()
         self.apply_settings(EditSettings())
 
     def apply_settings(self, edits: EditSettings) -> None:
@@ -777,6 +793,7 @@ class EditorWindow(QMainWindow):
         self.restoring = True
         try:
             self.rotation, self.crop = edits.rotation, edits.crop
+            self.crop_ratio = edits.crop_ratio
             # Keep older arbitrary-angle edits exact when they fall outside the fine range.
             rotation_scale = self.rotation_adjust.scale
             minimum = min(-FINE_ROTATION_LIMIT, edits.rotation_angle)
@@ -804,7 +821,7 @@ class EditorWindow(QMainWindow):
             self.restoring = False
         self.schedule_preview()
         if selected_text:
-            self.canvas.select_annotation(self.active_text_index if edits.texts else None)
+            self.select_panel_text()
 
     def start_history_group(self) -> None:
         self.gesture_start = self.current_edits
@@ -855,25 +872,28 @@ class EditorWindow(QMainWindow):
         rotated_geometry = replace(previous, mirror_x=previous.mirror_y, mirror_y=previous.mirror_x,
                                    horizontal=-steps * previous.vertical, vertical=steps * previous.horizontal)
         self.apply_settings(replace(self.current_edits, rotation=self.rotation, crop=self.crop,
-                                    geometry=rotated_geometry))
+                                    geometry=rotated_geometry,
+                                    crop_ratio=self.crop_ratio[::-1] if self.crop_ratio else None))
 
     def edit_crop(self) -> None:
         rotated = rotate_right_angles(self.original, self.rotation)
         height, width = rotated.shape[:2]
-        dialog = CropDialog(to_qimage(resize_for_preview(rotated)), self.crop, self, source_size=QSize(width, height))
+        dialog = CropDialog(to_qimage(resize_for_preview(rotated)), self.crop, self,
+                            source_size=QSize(width, height), crop_ratio=self.crop_ratio)
         if self.current_edits.geometry != Corrections() or self.current_edits.rotation_angle:
             dialog.setWindowTitle("裁剪原始画幅（裁剪后应用构图调整）")
         dialog.canvas.colors = self.colors
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.crop = dialog.canvas.box
+            self.crop_ratio = dialog.locked_ratio()
             self.schedule_preview()
         dialog.deleteLater()
 
     def settings(self) -> EditSettings:
         layers = list(self.text_layers)
-        text = self.text.settings()
         if layers:
-            layers[self.active_text_index] = text
+            visible = layers[self.active_text_index].visible
+            layers[self.active_text_index] = replace(self.text.settings(), visible=visible)
         image_filter, face_filter = self.filters.settings()
         return EditSettings(
             rotation=self.rotation, crop=self.crop, tone=self.tone.settings(),
@@ -888,6 +908,7 @@ class EditorWindow(QMainWindow):
             local_masks=self.local_tone.masks,
             repair_strokes=self.repair_strokes,
             cutout=self.cutout.settings,
+            crop_ratio=self.crop_ratio,
         )
 
     def update_grid(self):
@@ -927,19 +948,28 @@ class EditorWindow(QMainWindow):
             return
         self.discard_cutout_result = False
         self.cutout_task = CutoutTask(self.original)
+        self.cutout_task.signals.stage_changed.connect(self.update_cutout_stage)
         self.cutout_task.signals.finished.connect(self.finish_cutout)
-        self.cutout.set_busy(True)
-        self.update_status()
+        self.cutout.set_activity(CutoutStage.PREPARE_MODEL)
+        self.clear_file_message()
         self.pool.start(self.cutout_task)
+
+    def update_cutout_stage(self, stage: CutoutStage) -> None:
+        if self.cutout.stage is not stage:
+            self.cutout.set_activity(stage)
+            self.update_status()
 
     def finish_cutout(self, matte, error):
         task = self.cutout_task
         self.cutout_task = None
-        self.cutout.set_busy(False)
-        if task.original is self.original and not self.discard_cutout_result:
-            if error:
-                QMessageBox.warning(self, "抠图失败", error)
-            else:
+        current = task.original is self.original and not self.discard_cutout_result
+        if current and error:
+            self.cutout.set_activity(self.cutout.stage, error=error)
+            self.file_message = f"{self.cutout.activity_text} · 可重试"
+            self.file_message_timer.start()
+        else:
+            self.cutout.set_activity()
+            if current:
                 edits = self.settings()
                 self.apply_settings(replace(edits, cutout=replace(edits.cutout, matte_png=matte)))
         self.update_status()
@@ -1039,9 +1069,17 @@ class EditorWindow(QMainWindow):
         self.apply_settings(replace(self.current_edits, tone=replace(tone, temperature=temperature, tint=tint)))
 
     def select_panel_text(self) -> None:
-        if self.restoring or not self.text_layers:
+        if self.restoring:
             return
-        self.canvas.select_annotation(self.active_text_index)
+        selected = None
+        if self.text_layers and self.text_layers[self.active_text_index].visible:
+            selected = self.active_text_index
+        self.canvas.select_annotation(selected)
+
+    def select_layer_from_panel(self, index: int) -> None:
+        self.canvas.finish_inline()
+        self.select_text_layer(index)
+        self.select_panel_text()
 
     def select_text_layer(self, index: int) -> None:
         if not 0 <= index < len(self.text_layers) or index == self.active_text_index:
@@ -1052,6 +1090,29 @@ class EditorWindow(QMainWindow):
             self.text.set_settings(self.text_layers[index])
         finally:
             self.restoring = False
+        self.text.set_layers(self.text_layers, index)
+
+    def set_text_layer_visibility(self, index: int, visible: bool) -> None:
+        self.canvas.finish_inline()
+        edits = self.settings()
+        if 0 <= index < len(edits.texts):
+            layers = list(edits.texts)
+            layers[index] = replace(layers[index], visible=visible)
+            self.apply_settings(replace(edits, texts=tuple(layers)))
+            if index == self.active_text_index:
+                self.select_panel_text()
+
+    def move_text_layer(self, steps: int) -> None:
+        self.canvas.finish_inline()
+        edits = self.settings()
+        index = self.active_text_index
+        destination = index + steps
+        if 0 <= destination < len(edits.texts):
+            layers = list(edits.texts)
+            layers[index], layers[destination] = layers[destination], layers[index]
+            self.active_text_index = destination
+            self.apply_settings(replace(edits, texts=tuple(layers)))
+            self.select_panel_text()
 
     def add_text_layer(self) -> None:
         self.add_template_layer(replace(self.default_text, content="双击编辑文字"))
@@ -1063,6 +1124,8 @@ class EditorWindow(QMainWindow):
             return
         self.canvas.finish_inline()
         edits = self.settings()
+        height, width = self.original.shape[:2]
+        settings = place_new_annotation(settings, edits.texts, *output_size(width, height, edits))
         self.active_text_index = len(edits.texts)
         self.apply_settings(replace(edits, texts=(*edits.texts, settings)))
         self.canvas.select_annotation(self.active_text_index)
@@ -1090,7 +1153,7 @@ class EditorWindow(QMainWindow):
         self.apply_settings(replace(edits, texts=edits.texts[:index] + edits.texts[index + 1:]))
 
     def edit_annotation(self, index: int) -> None:
-        if not 0 <= index < len(self.text_layers):
+        if not 0 <= index < len(self.text_layers) or not self.text_layers[index].visible:
             return
         self.split_compare.setChecked(False)
         self.tabs.setCurrentWidget(self.overlay_scroll)
@@ -1116,7 +1179,7 @@ class EditorWindow(QMainWindow):
             return
         edits = self.settings()
         self.text_layers = edits.texts
-        self.text.set_has_text_layers(bool(edits.texts))
+        self.text.set_layers(edits.texts, self.active_text_index)
         if edits.texts:
             self.text_required_timer.stop()
             self.text_required_notice.hide()
@@ -1207,6 +1270,8 @@ class EditorWindow(QMainWindow):
 
     def toggle_split_comparison(self, active: bool) -> None:
         self.picker.setEnabled(not active)
+        self.repair_diameter.setEnabled(not active)
+        self.repair_help.setText("分割对比已开启。点击顶部「分割对比」退出后即可使用笔刷。" if active else REPAIR_HELP)
         if active:
             self.picker.setChecked(False)
             self.canvas.finish_inline()
@@ -1336,6 +1401,19 @@ class EditorWindow(QMainWindow):
         if exported is not None:
             self.last_exported_edits = exported
         self.update_availability()
+        remaining = len(self.export_queue)
+        if not remaining:
+            message = f"导出队列已完成 · 成功 {len(dialog.exported)} 张" if dialog.exported else "导出队列已清空"
+        else:
+            results = [f"待处理 {remaining} 张"]
+            if dialog.exported:
+                results.append(f"成功 {len(dialog.exported)}")
+            if dialog.failed:
+                results.append(f"失败 {len(dialog.failed)}")
+            message = " · ".join(results)
+        self.file_message = message
+        self.file_message_timer.start()
+        self.update_status()
         dialog.deleteLater()
 
     def confirm_close_queue(self) -> bool:
@@ -1385,11 +1463,11 @@ class EditorWindow(QMainWindow):
     def update_status(self) -> None:
         busy = self.export_task is not None or self.preview_pending or self.cutout_task is not None
         if self.compare.comparing:
-            message = "正在查看原图"
+            message = "正在查看完整原图"
         elif self.export_task is not None:
             message = "正在导出图片…"
         elif self.cutout_task is not None:
-            message = "正在本地抠图…"
+            message = self.cutout.activity_text
         elif self.preview_pending:
             message = "正在更新预览…"
         elif self.preview_error:
@@ -1397,13 +1475,13 @@ class EditorWindow(QMainWindow):
         elif self.canvas.picking:
             message = "点击图片中的中性灰区域取样"
         else:
-            message = self.file_message or ("拖动分割线对比" if self.split_compare.isChecked() else "")
+            message = self.file_message or ("拖动分割线做同构图对比" if self.split_compare.isChecked() else "")
         self.status_hint_timer.stop()
         self.set_status_text(message, busy=busy)
 
     def set_status_text(self, message: str, *, busy: bool = False) -> None:
         metrics = self.status_label.fontMetrics()
-        self.status_label.setFixedWidth(min(metrics.horizontalAdvance(message), metrics.height() * 11))
+        self.status_label.setFixedWidth(min(metrics.horizontalAdvance(message) + 1, metrics.height() * 11))
         self.status_label.set_full_text(message)
         self.status_label.setToolTip(message)
         self.status_label.setVisible(bool(message))

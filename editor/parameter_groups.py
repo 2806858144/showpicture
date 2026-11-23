@@ -3,7 +3,7 @@ from PySide6.QtWidgets import QCheckBox, QGridLayout, QWidget
 
 
 TOOL_GROUPS = (
-    ("构图", ("rotation", "crop", "geometry", "rotation_angle", "crop_rotation_corners")),
+    ("构图", ("rotation", "crop", "crop_ratio", "geometry", "rotation_angle", "crop_rotation_corners")),
     ("调色", ("tone",)),
     ("细节", ("denoise", "smooth", "sharpen", "dehaze", "beauty")),
     ("滤镜", ("image_filter", "face_filter")),

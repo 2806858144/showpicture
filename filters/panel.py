@@ -122,8 +122,15 @@ class FilterPanel(QWidget):
         page.addStretch()
         self.pages.addWidget(DragScrollArea(content))
         self.tabs.currentChanged.connect(self.show_page)
+        self.intensity.slider.installEventFilter(self)
+        self.intensity.value.installEventFilter(self)
         self.update_favorites()
         self.set_settings(*self.edits)
+
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() == QEvent.Type.Wheel:
+            return self.pages.currentWidget().scroll_parameter_wheel(event)
+        return super().eventFilter(watched, event)
 
     @staticmethod
     def make_page():

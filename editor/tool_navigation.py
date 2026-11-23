@@ -1,6 +1,6 @@
 from PySide6.QtCore import QItemSelectionModel, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QAbstractItemView, QListWidget
+from PySide6.QtWidgets import QAbstractItemView, QListWidget, QStyledItemDelegate, QStyleOptionViewItem
 
 from .theme import DARK
 
@@ -45,6 +45,16 @@ def tool_icon(index: int, color: str, pixel_ratio: float) -> QIcon:
     return QIcon(pixmap)
 
 
+class ToolNavigationDelegate(QStyledItemDelegate):
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        if self.parent().compact:
+            option.text = ""
+            option.features &= ~QStyleOptionViewItem.ViewItemFeature.HasDisplay
+            option.decorationAlignment = Qt.AlignmentFlag.AlignCenter
+            option.decorationPosition = QStyleOptionViewItem.Position.Top
+
+
 class ToolNavigation(QListWidget):
     tool_requested = Signal(int)
 
@@ -58,12 +68,28 @@ class ToolNavigation(QListWidget):
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.setSpacing(2)
         self.colors = DARK
+        self.compact = False
         self.active_row = -1
+        self.setItemDelegate(ToolNavigationDelegate(self))
         self.itemClicked.connect(lambda item: self.tool_requested.emit(self.row(item)))
 
     def refresh(self, colors):
         self.colors = colors
         self.update_items()
+        self.update_width()
+
+    def set_compact(self, compact: bool) -> None:
+        if compact == self.compact:
+            return
+        self.compact = compact
+        self.setProperty("compact", compact)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update_width()
+        self.doItemsLayout()
+        self.scrollToItem(self.currentItem())
+
+    def update_width(self):
         if self.count():
             margins = self.contentsMargins()
             self.setFixedWidth(self.sizeHintForColumn(0) + margins.left() + margins.right() + 2 * self.spacing())

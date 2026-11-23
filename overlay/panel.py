@@ -1,9 +1,10 @@
 from dataclasses import replace
+from math import ceil
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFontDatabase, QIcon, QPainter, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QAbstractSpinBox, QButtonGroup, QColorDialog, QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit,
+    QAbstractSpinBox, QButtonGroup, QColorDialog, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit,
     QPushButton, QSizePolicy, QSpinBox, QStackedWidget, QStyledItemDelegate,
     QVBoxLayout, QWidget,
 )
@@ -120,6 +121,23 @@ class FontChoiceDelegate(QStyledItemDelegate):
             option.font.setBold(True)
 
 
+class TextContentEdit(QPlainTextEdit):
+    def __init__(self):
+        super().__init__()
+        self.document().documentLayout().documentSizeChanged.connect(self.update_height)
+        self.update_height()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self.update_height()
+
+    def update_height(self):
+        lines = max(1, min(6, self.document().lineCount()))
+        padding = ceil(self.document().documentMargin() * 2) + 2 * self.frameWidth() + 4
+        self.setFixedHeight(lines * self.fontMetrics().lineSpacing() + padding)
+
+
 class OverlayPanel(QWidget):
     changed = Signal()
     selection_requested = Signal()
@@ -128,6 +146,9 @@ class OverlayPanel(QWidget):
     add_requested = Signal()
     template_requested = Signal(object)
     text_required = Signal()
+    layer_requested = Signal(int)
+    layer_visibility_changed = Signal(int, bool)
+    layer_move_requested = Signal(int)
 
     def __init__(self, defaults: TextSettings, placeholder: str):
         super().__init__()
@@ -135,7 +156,7 @@ class OverlayPanel(QWidget):
         self.style_settings = defaults.style
         self.custom_position = defaults.custom_position
         self.has_text_layers = False
-        self.content = QPlainTextEdit()
+        self.content = TextContentEdit()
         self.content.setObjectName("textContentEditor")
         self.content.setPlaceholderText(placeholder)
         self.position = DropdownBox()
@@ -163,6 +184,7 @@ class OverlayPanel(QWidget):
         add_text.setObjectName("textAdd")
         add_text.clicked.connect(self.add_requested)
         layout.addWidget(add_text)
+        self.build_layer_list(layout)
 
         self.text_tabs = PanelTabBar()
         self.text_tabs.setMouseTracking(True)
@@ -175,11 +197,9 @@ class OverlayPanel(QWidget):
         self.content_card = content_card.parentWidget()
         self.content_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.content.setAccessibleName("文本内容")
-        self.content.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.content.setTabChangesFocus(True)
         content_field = QWidget()
         content_field.setObjectName("textContentField")
-        content_field.setFixedHeight(34)
         field_layout = QVBoxLayout(content_field)
         field_layout.setContentsMargins(7, 3, 7, 3)
         field_layout.addWidget(self.content)
@@ -206,6 +226,73 @@ class OverlayPanel(QWidget):
         self.text_tabs.setTabEnabled(1, False)
         self.text_tabs.setTabEnabled(2, False)
         self.show_page(self.text_tabs.currentIndex())
+
+    def build_layer_list(self, layout):
+        layers = self.card(layout, "文字层")
+        self.layers_card = layers.parentWidget()
+        self.layer_list = QListWidget()
+        self.layer_list.setObjectName("textLayerList")
+        self.layer_list.setAccessibleName("文字层（勾选以显示）")
+        self.layer_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.layer_list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.layer_list.currentRowChanged.connect(self.request_layer)
+        self.layer_list.itemClicked.connect(lambda _: self.show_layer_editor())
+        self.layer_list.itemChanged.connect(self.request_layer_visibility)
+        layers.addWidget(self.layer_list)
+        order = QHBoxLayout()
+        self.raise_layer = QPushButton("上移")
+        self.raise_layer.setObjectName("textLayerOrder")
+        self.raise_layer.setToolTip("上移一层，显示在前面")
+        self.raise_layer.clicked.connect(lambda: self.layer_move_requested.emit(1))
+        self.lower_layer = QPushButton("下移")
+        self.lower_layer.setObjectName("textLayerOrder")
+        self.lower_layer.setToolTip("下移一层，显示在后面")
+        self.lower_layer.clicked.connect(lambda: self.layer_move_requested.emit(-1))
+        order.addWidget(self.raise_layer)
+        order.addWidget(self.lower_layer)
+        layers.addLayout(order)
+        self.layers_card.hide()
+
+    def show_layer_editor(self):
+        if self.text_tabs.currentIndex() == 0:
+            self.text_tabs.setCurrentIndex(2)
+
+    def request_layer(self, row):
+        if row >= 0:
+            self.show_layer_editor()
+            self.layer_requested.emit(self.layer_list.count() - 1 - row)
+
+    def request_layer_visibility(self, item):
+        index = self.layer_list.count() - 1 - self.layer_list.row(item)
+        self.layer_visibility_changed.emit(index, item.checkState() == Qt.CheckState.Checked)
+
+    def set_layers(self, layers, active_index):
+        self.set_has_text_layers(bool(layers))
+        self.layers_card.setVisible(bool(layers))
+        with QSignalBlocker(self.layer_list):
+            while self.layer_list.count() > len(layers):
+                self.layer_list.takeItem(self.layer_list.count() - 1)
+            for row, layer in enumerate(reversed(layers)):
+                item = self.layer_list.item(row)
+                if item is None:
+                    item = QListWidgetItem()
+                    item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                    self.layer_list.addItem(item)
+                label = " ".join(layer.content.split()) or "空白文字"
+                item.setText(label)
+                item.setToolTip(layer.content.strip() or label)
+                item.setCheckState(Qt.CheckState.Checked if layer.visible else Qt.CheckState.Unchecked)
+            if layers:
+                row = len(layers) - 1 - active_index
+                current = self.layer_list.currentRow()
+                self.layer_list.setCurrentRow(row)
+                rows = min(3, len(layers))
+                height = sum(self.layer_list.sizeHintForRow(i) for i in range(rows))
+                self.layer_list.setFixedHeight(height + 2 * self.layer_list.frameWidth() + 2)
+                if current != row:
+                    self.layer_list.scrollToItem(self.layer_list.currentItem())
+        self.raise_layer.setEnabled(active_index < len(layers) - 1)
+        self.lower_layer.setEnabled(active_index > 0)
 
     def set_has_text_layers(self, available: bool) -> None:
         if available != self.has_text_layers:
@@ -315,7 +402,7 @@ class OverlayPanel(QWidget):
         spin.setSuffix(suffix)
         spin.setKeyboardTracking(False)
         spin.setAccessibleName(label)
-        spin.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        spin.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         return spin
 
     @staticmethod
@@ -346,7 +433,6 @@ class OverlayPanel(QWidget):
         self.size_input.setToolTip("字号以图片短边的百分比计算")
         self.opacity_input = self.number(defaults.opacity, 1, 100, "不透明度")
         self.opacity_input.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
-        self.opacity_input.setMinimumWidth(self.opacity_input.fontMetrics().horizontalAdvance("100%") + 17)
         self.opacity_input.setToolTip("输入不透明度，或用方向键微调")
         controls = QHBoxLayout()
         columns = (("字号", (self.stepper(self.size_input, "字号"),)),

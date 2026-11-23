@@ -100,6 +100,24 @@ QWidget#canvasTextActions {
     font-size: 10.5pt;
     font-weight: 700;
 }
+#textEditor QListWidget#textLayerList {
+    background: $text_field;
+    border: 1px solid $text_field_border;
+    border-radius: 8px;
+    outline: 0;
+}
+#textEditor QListWidget#textLayerList::item {
+    color: $text;
+    padding: 5px 7px;
+    border-radius: 5px;
+}
+#textEditor QListWidget#textLayerList::item:selected {
+    background: $text_selected;
+    color: $text_selected_label;
+}
+#textEditor QListWidget#textLayerList::item:hover:!selected {
+    background: $text_field_hover;
+}
 #textEditor QPushButton, #textEditor QSpinBox, #textEditor QPlainTextEdit {
     background: $text_field;
     color: $text;
@@ -120,6 +138,17 @@ QWidget#canvasTextActions {
 }
 #textEditor QPushButton:focus, #textEditor QSpinBox:focus, #textEditor QPlainTextEdit:focus {
     border-color: $accent;
+}
+#textEditor QPushButton#textLayerOrder:disabled {
+    color: $disabled_text;
+}
+#textEditor QSpinBox QLineEdit {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    min-height: 0;
+    selection-background-color: $text_selected;
+    selection-color: $text_selected_label;
 }
 #textEditor QWidget#textContentField {
     background: $text_field;
@@ -482,11 +511,17 @@ QListWidget#toolNavigation {
     outline: 0;
     padding: 14px 16px 16px;
 }
+QListWidget#toolNavigation[compact="true"] {
+    padding: 8px 6px;
+}
 QListWidget#toolNavigation::item {
     color: $muted;
     padding: 10px 6px;
     border-left: 2px solid transparent;
     border-radius: 4px;
+}
+QListWidget#toolNavigation[compact="true"]::item {
+    padding: 6px 5px;
 }
 QListWidget#toolNavigation::item:hover {
     background: $hover;

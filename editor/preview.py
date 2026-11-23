@@ -112,7 +112,8 @@ class PreviewCanvas(ImageCanvas):
 
     def set_annotations(self, *annotations):
         self.annotations = annotations
-        if self.selected_annotation is not None and self.selected_annotation >= len(annotations):
+        index = self.selected_annotation
+        if index is not None and (index >= len(annotations) or not annotations[index].visible):
             self.select_annotation(None)
         self.sync_inline()
         self.update()
@@ -289,7 +290,7 @@ class PreviewCanvas(ImageCanvas):
         if self.show_annotations and not self.source_size.isEmpty():
             for index in range(len(self.annotations)):
                 settings = self.display_annotation(index)
-                if settings.content.strip():
+                if settings.visible:
                     yield index, settings, annotation_layout(
                         settings, self.source_size.width(), self.source_size.height()
                     )

@@ -4,7 +4,7 @@ from PySide6.QtWidgets import QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QP
 
 from editor.pipeline import FULL_FRAME
 from editor.widgets import DropdownBox, ImageCanvas
-from .operations import crop_bounds
+from .operations import CROP_RATIOS, crop_bounds
 
 
 class CropCanvas(ImageCanvas):
@@ -165,12 +165,14 @@ class CropCanvas(ImageCanvas):
         self.update()
         self.selection_changed.emit()
 
-    def set_aspect(self, ratio: float | None, *, transpose: bool = False) -> None:
+    def set_aspect(self, ratio: float | None, *, transpose: bool = False, fit: bool = True) -> None:
         if ratio is None:
             self.aspect = None
             return
         source_aspect = self.source_size.width() / self.source_size.height()
         self.aspect = ratio / source_aspect
+        if not fit:
+            return
         box = self.selection_rect()
         if transpose:
             width = min(box.height() / source_aspect, 1, self.aspect)
@@ -236,10 +238,8 @@ class CropCanvas(ImageCanvas):
 
 
 class CropDialog(QDialog):
-    RATIOS = ((1, 1), (4, 3), (16, 9), (3, 2))
-
     def __init__(self, image: QImage, box: tuple[float, float, float, float], parent=None,
-                 *, source_size: QSize | None = None):
+                 *, source_size: QSize | None = None, crop_ratio: tuple[int, int] | None = None):
         super().__init__(parent)
         self.setWindowTitle("裁剪图片")
         unit = self.fontMetrics().height()
@@ -252,13 +252,19 @@ class CropDialog(QDialog):
         self.ratio.setAccessibleName("裁剪比例")
         self.ratio.setSizeAdjustPolicy(DropdownBox.SizeAdjustPolicy.AdjustToContents)
         self.ratio.addItem("自由")
-        for width, height in self.RATIOS:
-            self.ratio.addItem(f"{width}:{height}", width / height)
+        portrait = crop_ratio is not None and crop_ratio[0] < crop_ratio[1]
+        for width, height in CROP_RATIOS:
+            if portrait:
+                width, height = height, width
+            self.ratio.addItem(f"{width}:{height}", (width, height))
+        if crop_ratio is not None:
+            self.ratio.setCurrentIndex(max(0, self.ratio.findData(crop_ratio)))
         self.orientation = QPushButton("横／竖")
         self.orientation.setAccessibleName("裁剪比例方向")
         self.orientation.setToolTip("切换横向／竖向")
         self.orientation.setCheckable(True)
-        self.orientation.setEnabled(False)
+        self.orientation.setChecked(portrait)
+        self.update_aspect(fit=False)
         self.orientation.toggled.connect(self.change_orientation)
         self.ratio.currentIndexChanged.connect(lambda: self.update_aspect())
         self.dimensions = QLabel()
@@ -288,19 +294,24 @@ class CropDialog(QDialog):
         layout.addWidget(self.canvas, 1)
         layout.addWidget(buttons)
 
-    def update_aspect(self, *, transpose: bool = False) -> None:
-        ratio = self.ratio.currentData()
+    def update_aspect(self, *, transpose: bool = False, fit: bool = True) -> None:
+        dimensions = self.locked_ratio()
+        ratio = dimensions[0] / dimensions[1] if dimensions else None
         can_transpose = ratio is not None and ratio != 1
         portrait = self.orientation.isChecked()
         self.orientation.setEnabled(can_transpose)
         self.orientation.setText(("竖向" if portrait else "横向") if can_transpose else "横／竖")
-        self.canvas.set_aspect(ratio, transpose=transpose and can_transpose)
+        self.canvas.set_aspect(ratio, transpose=transpose and can_transpose, fit=fit)
+
+    def locked_ratio(self) -> tuple[int, int] | None:
+        dimensions = self.ratio.currentData()
+        return tuple(dimensions) if dimensions is not None else None
 
     def change_orientation(self, portrait: bool) -> None:
-        for index, (width, height) in enumerate(self.RATIOS, start=1):
+        for index, (width, height) in enumerate(CROP_RATIOS, start=1):
             if portrait:
                 width, height = height, width
-            self.ratio.setItemData(index, width / height)
+            self.ratio.setItemData(index, (width, height))
             self.ratio.setItemText(index, f"{width}:{height}")
         self.update_aspect(transpose=True)
 
@@ -310,4 +321,5 @@ class CropDialog(QDialog):
 
     def reset_crop(self) -> None:
         self.ratio.setCurrentIndex(0)
+        self.orientation.setChecked(False)
         self.canvas.reset()
