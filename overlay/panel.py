@@ -9,8 +9,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from editor.i18n import describe, tr
 from editor.theme import DARK
-from editor.widgets import DropdownBox, PanelTabBar, panel_heading
+from editor.widgets import CheckableItemDelegate, DropdownBox, PanelTabBar, panel_heading
 from .annotations import TEXT_MAX_SIZE, TextSettings, TextStyle, annotation_layout, paint_annotation
 
 
@@ -161,15 +162,16 @@ class OverlayPanel(QWidget):
         self.content.setPlaceholderText(placeholder)
         self.position = DropdownBox()
         self.position.setAccessibleName("画布位置")
-        self.position.addItems(["左上", "右上", "居中", "左下", "右下"])
-        self.position.setCurrentText(defaults.position)
+        for position in ("左上", "右上", "居中", "左下", "右下"):
+            self.position.addItem(tr(position), position)
+        self.position.setCurrentIndex(max(0, self.position.findData(defaults.position)))
         self.color_button = QPushButton()
         self.color_button.setObjectName("textColorSwatch")
         self.color_button.setAccessibleName("文字颜色")
         self.update_color_button()
         self.color_button.clicked.connect(self.select_color)
         self.content.textChanged.connect(self.change_content)
-        self.position.currentTextChanged.connect(self.change_position)
+        self.position.currentIndexChanged.connect(self.change_position)
         layout = QVBoxLayout(self)
         self.build_text_editor(layout, defaults)
         self.size_input.valueChanged.connect(self.changed)
@@ -232,6 +234,7 @@ class OverlayPanel(QWidget):
         self.layers_card = layers.parentWidget()
         self.layer_list = QListWidget()
         self.layer_list.setObjectName("textLayerList")
+        self.layer_list.setItemDelegate(CheckableItemDelegate(self.layer_list))
         self.layer_list.setAccessibleName("文字层（勾选以显示）")
         self.layer_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.layer_list.setTextElideMode(Qt.TextElideMode.ElideRight)
@@ -278,7 +281,7 @@ class OverlayPanel(QWidget):
                     item = QListWidgetItem()
                     item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                     self.layer_list.addItem(item)
-                label = " ".join(layer.content.split()) or "空白文字"
+                label = " ".join(layer.content.split()) or tr("空白文字")
                 item.setText(label)
                 item.setToolTip(layer.content.strip() or label)
                 item.setCheckState(Qt.CheckState.Checked if layer.visible else Qt.CheckState.Unchecked)
@@ -356,6 +359,7 @@ class OverlayPanel(QWidget):
                 if family in listed:
                     continue
                 self.font_choice.addItem(f"{label} · {family}", family)
+                self.font_choice.setItemData(self.font_choice.count() - 1, label, Qt.ItemDataRole.UserRole + 1)
                 listed.add(family)
         self.font_choice.activated.connect(self.choose_font)
         self.card(fonts, "字体").addWidget(self.font_choice)
@@ -374,7 +378,7 @@ class OverlayPanel(QWidget):
                                    style=replace(style, family=self.font_families[family]))
                 button = QPushButton()
                 button.setObjectName("textTemplateTile")
-                button.setAccessibleName(f"添加{content}")
+                describe(button, "accessibleName", "添加{content}", content=content)
                 button.setToolTip(content)
                 self.template_tiles.append((button, settings))
                 button.setIconSize(QSize(90, 38))
@@ -417,8 +421,8 @@ class OverlayPanel(QWidget):
         for glyph, prompt, step in (("−", "减小", spin.stepDown), ("+", "增大", spin.stepUp)):
             button = QPushButton(glyph)
             button.setObjectName("textStepButton")
-            button.setAccessibleName(prompt + label)
-            button.setToolTip(prompt + label)
+            describe(button, "accessibleName", prompt + "{label}", label=label)
+            describe(button, "toolTip", prompt + "{label}", label=label)
             button.setFixedWidth(20)
             button.setAutoRepeat(True)
             button.clicked.connect(step)
@@ -496,6 +500,7 @@ class OverlayPanel(QWidget):
     def set_theme(self, colors, *, light: bool) -> None:
         self.font_choice.itemDelegate().colors = colors
         self.font_choice.view().viewport().update()
+        self.layer_list.itemDelegate().check_ink = QColor(colors["accent_text"])
         for mode, button in self.alignment_buttons.items():
             button.setIcon(alignment_icon(mode, colors["text"]))
         for button, settings in self.template_tiles:
@@ -596,7 +601,17 @@ class OverlayPanel(QWidget):
         button.setIcon(QIcon(pixmap))
         button.setIconSize(QSize(size, size))
         opacity = f"  {round(color.alphaF() * 100)}%" if color.alpha() < 255 else ""
-        button.setText(f"{label}  {color.name().upper()}{opacity}")
+        button.setText(f"{tr(label)}  {color.name().upper()}{opacity}")
+
+    def retranslate(self):
+        for index in range(1, self.font_choice.count()):
+            label = self.font_choice.itemData(index, Qt.ItemDataRole.UserRole + 1)
+            self.font_choice.setItemText(index, f"{tr(label)} · {self.font_choice.itemData(index)}")
+        custom = self.position.findData("自定义")
+        if custom >= 0:
+            self.position.setItemText(custom, tr("自定义"))
+        self.update_color_button()
+        self.update_background_button()
 
     def select_background(self) -> None:
         before = self.style_settings.background
@@ -605,7 +620,7 @@ class OverlayPanel(QWidget):
         self.selection_requested.emit()
         self.style_edit_started.emit()
         dialog = QColorDialog(QColor(before), self)
-        dialog.setWindowTitle("选择文字背景颜色")
+        dialog.setWindowTitle(tr("选择文字背景颜色"))
         dialog.setOptions(QColorDialog.ColorDialogOption.ShowAlphaChannel |
                           QColorDialog.ColorDialogOption.DontUseNativeDialog)
         dialog.currentColorChanged.connect(self.preview_background)
@@ -625,7 +640,7 @@ class OverlayPanel(QWidget):
         self.changed.emit()
 
     def select_color(self) -> None:
-        color = QColorDialog.getColor(QColor(self.color), self, "选择文字颜色")
+        color = QColorDialog.getColor(QColor(self.color), self, tr("选择文字颜色"))
         if color.isValid():
             self.color = color.name()
             self.update_color_button()
@@ -633,11 +648,12 @@ class OverlayPanel(QWidget):
 
     def settings(self) -> TextSettings:
         return TextSettings(
-            self.content_text(), self.position.currentText(), self.size_input.value(),
+            self.content_text(), self.position.currentData(), self.size_input.value(),
             self.opacity_input.value(), self.color, self.custom_position, self.style_settings,
         )
 
-    def change_position(self, position):
+    def change_position(self, index):
+        position = self.position.itemData(index)
         if position != "自定义":
             self.set_position(position, None)
         self.changed.emit()
@@ -645,13 +661,16 @@ class OverlayPanel(QWidget):
     def set_position(self, position, coordinates):
         self.custom_position = coordinates
         with QSignalBlocker(self.position):
-            custom_index = self.position.findText("自定义")
+            custom_index = self.position.findData("自定义")
             if coordinates is not None:
                 if custom_index < 0:
-                    self.position.addItem("自定义")
-                self.position.setCurrentText("自定义")
+                    self.position.addItem(tr("自定义"), "自定义")
+                    custom_index = self.position.count() - 1
+                self.position.setCurrentIndex(custom_index)
             else:
-                self.position.setCurrentText(position)
+                index = self.position.findData(position)
+                if index >= 0:
+                    self.position.setCurrentIndex(index)
                 if custom_index >= 0:
                     self.position.removeItem(custom_index)
 

@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
 )
 
 from fileio.images import IMAGE_FILTER
+from .i18n import tr
 from .batch_export import BatchEntry, BatchExportTask, BatchOptions
 from .parameter_groups import ParameterGroups, group_names
 from .pipeline import EditSettings
@@ -17,7 +18,7 @@ from .widgets import DropdownBox, StepSpinBox
 class BatchExportDialog(QDialog):
     def __init__(self, pool, current, copied, styles, source_path, parent=None, *, queue=None):
         super().__init__(parent)
-        self.setWindowTitle("批量导出" if queue is None else "导出队列")
+        self.setWindowTitle(tr("批量导出") if queue is None else tr("导出队列"))
         self.resize(700, 640)
         self.pool = pool
         self.current = current
@@ -32,9 +33,9 @@ class BatchExportDialog(QDialog):
         self.active_rows = []
         self.successes = self.failures = 0
 
-        self.add_button = QPushButton("添加图片…")
+        self.add_button = QPushButton(tr("添加图片…"))
         self.add_button.clicked.connect(self.add_files)
-        self.remove_button = QPushButton("移除所选")
+        self.remove_button = QPushButton(tr("移除所选"))
         self.remove_button.clicked.connect(self.remove_files)
         self.count = QLabel()
         self.count.setObjectName("fileInfo")
@@ -46,8 +47,8 @@ class BatchExportDialog(QDialog):
         files_bar.addWidget(self.count)
         self.files = QTreeWidget()
         self.files.setObjectName("batchFiles")
-        self.files.setAccessibleName("批量导出文件")
-        self.files.setHeaderLabels(("原图", "结果"))
+        self.files.setAccessibleName(tr("批量导出文件"))
+        self.files.setHeaderLabels((tr("原图"), tr("结果")))
         self.files.setRootIsDecorated(False)
         self.files.setUniformRowHeights(True)
         self.files.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -60,67 +61,67 @@ class BatchExportDialog(QDialog):
         self.form = QFormLayout(self.settings_panel)
         self.form.setContentsMargins(0, 0, 0, 0)
         self.parameter_source = DropdownBox()
-        self.parameter_source.setAccessibleName("固定参数来源")
+        self.parameter_source.setAccessibleName(tr("固定参数来源"))
         if copied:
-            self.parameter_source.addItem("已复制的参数", "copied")
+            self.parameter_source.addItem(tr("已复制的参数"), "copied")
         if current is not None:
-            self.parameter_source.addItem("当前图片的参数", "current")
-        self.parameter_source.addItem("无固定参数", "none")
+            self.parameter_source.addItem(tr("当前图片的参数"), "current")
+        self.parameter_source.addItem(tr("无固定参数"), "none")
         self.groups = ParameterGroups()
         self.copied_groups = QLabel(group_names(copied))
         self.copied_groups.setObjectName("fileInfo")
-        self.form.addRow("固定参数", self.parameter_source)
-        self.form.addRow("工具组", self.groups)
-        self.form.addRow("工具组", self.copied_groups)
+        self.form.addRow(tr("固定参数"), self.parameter_source)
+        self.form.addRow(tr("工具组"), self.groups)
+        self.form.addRow(tr("工具组"), self.copied_groups)
         self.style = DropdownBox()
-        self.style.setAccessibleName("随图匹配的调色风格")
-        self.style.addItem("使用固定调色参数")
+        self.style.setAccessibleName(tr("随图匹配的调色风格"))
+        self.style.addItem(tr("使用固定调色参数"))
         self.style.addItems([name for name, _ in styles])
-        self.style.setToolTip("选择风格后，每张图会单独匹配全局调色。")
-        self.form.addRow("调色风格", self.style)
+        self.style.setToolTip(tr("选择风格后，每张图会单独匹配全局调色。"))
+        self.form.addRow(tr("调色风格"), self.style)
         self.parameter_source.currentIndexChanged.connect(self.update_groups)
 
         self.folder = QLineEdit()
         self.folder.setReadOnly(True)
-        self.folder.setAccessibleName("输出文件夹")
-        self.folder.setPlaceholderText("选择输出文件夹")
-        choose_folder = QPushButton("选择…")
+        self.folder.setAccessibleName(tr("输出文件夹"))
+        self.folder.setPlaceholderText(tr("选择输出文件夹"))
+        choose_folder = QPushButton(tr("选择…"))
         choose_folder.clicked.connect(self.select_directory)
         folder_row = QHBoxLayout()
         folder_row.addWidget(self.folder, 1)
         folder_row.addWidget(choose_folder)
-        self.form.addRow("输出文件夹", folder_row)
+        self.form.addRow(tr("输出文件夹"), folder_row)
 
         self.long_edge = StepSpinBox()
-        self.long_edge.setAccessibleName("输出长边")
+        self.long_edge.setAccessibleName(tr("输出长边"))
         self.long_edge.setRange(0, 12000)
-        self.long_edge.setSpecialValueText("保持原尺寸")
-        self.long_edge.setSuffix(" 像素")
+        self.long_edge.setSpecialValueText(tr("保持原尺寸"))
+        self.long_edge.setSuffix(tr(" 像素"))
         self.long_edge.setValue(2048 if queue is None else 0)
-        self.form.addRow("输出长边", self.long_edge)
+        self.form.addRow(tr("输出长边"), self.long_edge)
         self.format = DropdownBox()
-        self.format.setAccessibleName("文件格式")
+        self.format.setAccessibleName(tr("文件格式"))
         self.format.addItem("PNG", b"png")
         self.format.addItem("JPEG", b"jpeg")
         self.quality = StepSpinBox()
-        self.quality.setAccessibleName("JPEG 质量")
+        self.quality.setAccessibleName(tr("JPEG 质量"))
         self.quality.setRange(1, 100)
         self.quality.setValue(95)
-        self.form.addRow("文件格式", self.format)
-        self.form.addRow("JPEG 质量", self.quality)
+        self.form.addRow(tr("文件格式"), self.format)
+        self.form.addRow(tr("JPEG 质量"), self.quality)
         self.format.currentIndexChanged.connect(self.update_format)
 
         self.naming = DropdownBox()
-        self.naming.setAccessibleName("命名方式")
-        self.naming.addItem("原文件名 + 后缀", "suffix")
-        self.naming.addItem("前缀 + 编号", "sequence")
+        self.naming.setAccessibleName(tr("命名方式"))
+        self.naming.addItem(tr("原文件名 + 后缀"), "suffix")
+        self.naming.addItem(tr("前缀 + 编号"), "sequence")
         self.suffix = QLineEdit("-edited")
-        self.suffix.setAccessibleName("文件名后缀")
+        self.suffix.setAccessibleName(tr("文件名后缀"))
         self.prefix = QLineEdit("image-")
-        self.prefix.setAccessibleName("文件名前缀")
-        self.form.addRow("命名方式", self.naming)
-        self.form.addRow("文件名后缀", self.suffix)
-        self.form.addRow("文件名前缀", self.prefix)
+        self.prefix.setAccessibleName(tr("文件名前缀"))
+        self.form.addRow(tr("命名方式"), self.naming)
+        self.form.addRow(tr("文件名后缀"), self.suffix)
+        self.form.addRow(tr("文件名前缀"), self.prefix)
         self.naming.currentIndexChanged.connect(self.update_naming)
 
         self.progress = QProgressBar()
@@ -131,10 +132,10 @@ class BatchExportDialog(QDialog):
         self.summary.setWordWrap(True)
         self.summary.setMinimumHeight(self.summary.fontMetrics().height() + 4)
         self.summary.hide()
-        self.start_button = QPushButton("开始导出")
+        self.start_button = QPushButton(tr("开始导出"))
         self.start_button.setObjectName("primary")
         self.start_button.clicked.connect(self.start_batch)
-        self.close_button = QPushButton("关闭")
+        self.close_button = QPushButton(tr("关闭"))
         self.close_button.clicked.connect(self.reject)
         actions = QHBoxLayout()
         actions.addStretch()
@@ -177,14 +178,14 @@ class BatchExportDialog(QDialog):
     def update_availability(self):
         count = self.files.topLevelItemCount() if self.queue is None else len(self.queue)
         idle = self.task is None
-        self.count.setText(f"{count} 张图片" if self.queue is None else f"待导出 {count} 张")
+        self.count.setText(tr("{count} 张图片" if self.queue is None else "待导出 {count} 张", count=count))
         self.settings_panel.setEnabled(idle)
         self.add_button.setEnabled(idle)
         self.remove_button.setEnabled(idle and bool(self.files.selectedItems()))
         self.start_button.setEnabled(idle and count > 0 and self.directory is not None)
 
     def add_files(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, "添加批量导出的图片", self.start_dir, IMAGE_FILTER)
+        paths, _ = QFileDialog.getOpenFileNames(self, tr("添加批量导出的图片"), self.start_dir, tr(IMAGE_FILTER))
         if not paths:
             return
         self.start_dir = str(Path(paths[0]).parent)
@@ -207,7 +208,7 @@ class BatchExportDialog(QDialog):
         self.update_availability()
 
     def add_source(self, path):
-        item = QTreeWidgetItem((path.name, "待处理"))
+        item = QTreeWidgetItem((path.name, tr("待处理")))
         item.setData(0, Qt.ItemDataRole.UserRole, str(path))
         item.setToolTip(0, str(path))
         self.files.addTopLevelItem(item)
@@ -221,7 +222,7 @@ class BatchExportDialog(QDialog):
                      for i in range(self.files.topLevelItemCount()))
 
     def select_directory(self):
-        path = QFileDialog.getExistingDirectory(self, "选择输出文件夹", str(self.directory or self.start_dir))
+        path = QFileDialog.getExistingDirectory(self, tr("选择输出文件夹"), str(self.directory or self.start_dir))
         if path:
             self.directory = Path(path)
             self.folder.setText(path)
@@ -243,7 +244,7 @@ class BatchExportDialog(QDialog):
         try:
             options.validate()
         except (OSError, ValueError) as error:
-            self.summary.setText(str(error))
+            self.summary.setText(tr(str(error)))
             self.summary.show()
             return
         sources = tuple(self.source_for(item) for item in rows)
@@ -263,14 +264,14 @@ class BatchExportDialog(QDialog):
         self.successes = self.failures = 0
         self.active_rows = rows
         for item in rows:
-            item.setText(1, "待处理")
+            item.setText(1, tr("待处理"))
             item.setToolTip(1, "")
         self.progress.setRange(0, len(sources))
         self.progress.setValue(0)
         self.progress.show()
-        self.summary.setText("正在导出…")
+        self.summary.setText(tr("正在导出…"))
         self.summary.show()
-        self.close_button.setText("停止")
+        self.close_button.setText(tr("停止"))
         self.task = BatchExportTask(entries, style, options)
         self.task.signals.item_finished.connect(self.finish_item)
         self.task.signals.finished.connect(self.finish_batch)
@@ -283,15 +284,15 @@ class BatchExportDialog(QDialog):
             self.failures += 1
             if self.queue is not None:
                 self.failed.add(self.source_for(item))
-            item.setText(1, f"失败 · {error}")
-            item.setToolTip(1, f"{item.toolTip(0)}\n{error}")
+            item.setText(1, tr("失败 · {error}", error=tr(error)))
+            item.setToolTip(1, f"{item.toolTip(0)}\n{tr(error)}")
         else:
             self.successes += 1
             if self.queue is not None:
                 path = self.source_for(item)
                 self.exported[path] = self.queue.pop(path)
                 self.failed.discard(path)
-            item.setText(1, f"已导出 · {destination.name}")
+            item.setText(1, tr("已导出 · {file}", file=destination.name))
             item.setToolTip(1, str(destination))
         self.progress.setValue(index + 1)
 
@@ -300,14 +301,15 @@ class BatchExportDialog(QDialog):
         total = len(self.active_rows)
         remaining = total - self.successes - self.failures
         for index in range(total - remaining, total):
-            self.active_rows[index].setText(1, "未处理")
+            self.active_rows[index].setText(1, tr("未处理"))
         self.active_rows = []
         if error:
-            self.summary.setText(f"无法批量导出 · {error}")
+            self.summary.setText(tr("无法批量导出 · {error}", error=tr(error)))
         else:
-            outcome = "已停止" if stopped else "批量导出结束"
-            self.summary.setText(f"{outcome} · 成功 {self.successes} 张，失败 {self.failures} 张，未处理 {remaining} 张")
-        self.close_button.setText("关闭")
+            outcome = tr("已停止") if stopped else tr("批量导出结束")
+            self.summary.setText(tr("{outcome} · 成功 {successes} 张，失败 {failures} 张，未处理 {remaining} 张",
+                                    outcome=outcome, successes=self.successes, failures=self.failures, remaining=remaining))
+        self.close_button.setText(tr("关闭"))
         self.close_button.setEnabled(True)
         self.update_availability()
 
@@ -316,5 +318,5 @@ class BatchExportDialog(QDialog):
             super().reject()
             return
         self.task.stop.set()
-        self.summary.setText("正在停止…")
+        self.summary.setText(tr("正在停止…"))
         self.close_button.setEnabled(False)

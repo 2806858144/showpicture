@@ -1,14 +1,15 @@
 from functools import lru_cache
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPointF, QPropertyAnimation, QRectF, QSignalBlocker, QTimer, Qt
+from PySide6.QtCore import Property, QEasingCurve, QEvent, QPointF, QPropertyAnimation, QRectF, QSignalBlocker, QTimer, Qt
 from PySide6.QtGui import QBrush, QColor, QCursor, QImage, QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QPolygonF
 from PySide6.QtWidgets import (
-    QAbstractScrollArea, QAbstractSpinBox, QApplication, QComboBox, QDoubleSpinBox, QGraphicsOpacityEffect,
+    QAbstractScrollArea, QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QGraphicsOpacityEffect,
     QHBoxLayout, QLabel, QPushButton, QScrollArea, QScrollBar, QSizePolicy, QSlider, QSpinBox,
-    QStyle, QStyleOptionButton, QStyleOptionComboBox,
-    QStyleOptionSlider, QStyleOptionSpinBox, QStylePainter, QTabBar, QToolButton, QVBoxLayout, QWidget,
+    QStyle, QStyledItemDelegate, QStyleOptionButton, QStyleOptionComboBox, QStyleOptionSlider,
+    QStyleOptionSpinBox, QStyleOptionViewItem, QStylePainter, QTabBar, QToolButton, QVBoxLayout, QWidget,
 )
 
+from .i18n import describe
 from .theme import DARK
 
 
@@ -27,6 +28,55 @@ def panel_heading(title: str) -> QLabel:
     label = QLabel(title)
     label.setObjectName("panelHeading")
     return label
+
+
+def paint_check_mark(painter, bounds, ink):
+    center = QRectF(bounds).center()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(QPen(ink, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    painter.drawPolyline(QPolygonF([
+        center + QPointF(-3.4, 0), center + QPointF(-1.1, 2.4), center + QPointF(3.6, -2.6),
+    ]))
+
+
+class CheckBox(QCheckBox):
+    def __init__(self, text):
+        super().__init__(text)
+        self._check_ink = QColor(DARK["accent_text"])
+
+    @Property(QColor)
+    def checkInk(self):
+        return self._check_ink
+
+    @checkInk.setter
+    def checkInk(self, color):
+        self._check_ink = color
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.checkState() == Qt.CheckState.Checked:
+            option = QStyleOptionButton()
+            self.initStyleOption(option)
+            indicator = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, option, self)
+            painter = QPainter(self)
+            paint_check_mark(painter, indicator, self._check_ink)
+
+
+class CheckableItemDelegate(QStyledItemDelegate):
+    def __init__(self, view):
+        super().__init__(view)
+        self.check_ink = QColor(DARK["accent_text"])
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        item = QStyleOptionViewItem(option)
+        self.initStyleOption(item, index)
+        if item.checkState == Qt.CheckState.Checked:
+            view = self.parent()
+            indicator = view.style().subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator, item, view)
+            painter.save()
+            paint_check_mark(painter, indicator, self.check_ink)
+            painter.restore()
 
 
 class PanelTabBar(QTabBar):
@@ -50,6 +100,18 @@ def draw_chevron(painter: QPainter, center: QPointF, color: QColor, *, upward: b
     painter.drawPolyline(QPolygonF([
         center + QPointF(-4, -offset), center + QPointF(0, offset), center + QPointF(4, -offset),
     ]))
+
+
+def draw_color_picker(painter: QPainter, center: QPointF, color: QColor) -> None:
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.translate(center)
+    painter.rotate(45)
+    painter.setPen(QPen(color, 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    painter.drawRoundedRect(QRectF(-2.5, -8, 5, 6.5), 1.5, 1.5)
+    painter.drawLine(QPointF(-3.5, -1.5), QPointF(3.5, -1.5))
+    painter.drawPolyline(QPolygonF([QPointF(-2, -1.5), QPointF(-2, 4), QPointF(0, 7), QPointF(2, 4), QPointF(2, -1.5)]))
+    painter.restore()
 
 
 def draw_dropdown_chevron(painter, option) -> None:
@@ -199,7 +261,9 @@ class CompareButton(QToolButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.translate(self.width() / 2, self.height() / 2)
-        color = self.colors["accent_label" if self.comparing or self.isChecked() else "text"]
+        color = self.colors["accent_label" if self.comparing else "text"]
+        if self.isChecked():
+            color = self.colors["accent_text"]
         if not self.isEnabled():
             color = self.colors["disabled_text"]
         painter.setPen(QPen(QColor(color), 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
@@ -232,7 +296,7 @@ class GeometryButton(QToolButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.translate(self.width() / 2, self.height() / 2)
-        color = self.colors["accent_label" if self.isChecked() else "text"]
+        color = self.colors["accent_text" if self.isChecked() else "text"]
         if not self.isEnabled():
             color = self.colors["disabled_text"]
         painter.setPen(QPen(QColor(color), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
@@ -318,8 +382,8 @@ class ResetButton(QPushButton):
     def __init__(self, title: str):
         super().__init__("重置")
         self.setObjectName("parameterReset")
-        self.setAccessibleName(f"重置{title}")
-        self.setToolTip(f"重置{title}")
+        describe(self, "accessibleName", "重置{title}", title=title)
+        describe(self, "toolTip", "重置{title}", title=title)
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setFixedSize(48, 24)
         policy = self.sizePolicy()
@@ -339,8 +403,8 @@ class ParameterValue(QDoubleSpinBox):
         self.setKeyboardTracking(False)
         self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.setFixedSize(78, 24)
-        self.setAccessibleName(f"{title}数值")
-        self.setToolTip(f"输入{title}")
+        describe(self, "accessibleName", "{title}数值", title=title)
+        describe(self, "toolTip", "输入{title}", title=title)
         self.lineEdit().installEventFilter(self)
 
     def textFromValue(self, value: float) -> str:
@@ -396,6 +460,7 @@ class DefaultSlider(QSlider):
         neutral = center_at(self.default)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        focused = self.hasFocus()
         active = QColor(self.colors["accent"] if self.isEnabled() else self.colors["disabled_text"])
         track = QBrush(QColor(self.colors["track"]))
         if self.gradient and self.isEnabled():
@@ -414,12 +479,9 @@ class DefaultSlider(QSlider):
             painter.setPen(QPen(QColor(self.colors["muted"]), 1))
             painter.drawLine(zero - QPointF(0, 9), zero + QPointF(0, 9))
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(active)
-        painter.drawEllipse(current, 6, 6)
-        if self.hasFocus():
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(active, 1))
-            painter.drawEllipse(current, 8, 8)
+        painter.setBrush(QColor(self.colors["accent_hover"]) if focused else active)
+        radius = 8 if focused else 6
+        painter.drawEllipse(current, radius, radius)
 
 
 class SliderRow(QWidget):

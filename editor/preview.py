@@ -8,16 +8,17 @@ from detail.repair_brush import RepairBrush
 from overlay.annotations import TEXT_MAX_SIZE, annotation_layout, paint_annotation
 from tone.local_canvas import LocalMaskOverlay
 
+from .i18n import tr
 from .widgets import ImageCanvas
 
 
-def text_action_icon(copy: bool, ratio: float) -> QIcon:
+def text_action_icon(copy: bool, ratio: float, foreground: str) -> QIcon:
     pixmap = QPixmap(round(18 * ratio), round(18 * ratio))
     pixmap.setDevicePixelRatio(ratio)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setPen(QPen(QColor("#20272c"), 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    painter.setPen(QPen(QColor(foreground), 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
     if copy:
         painter.drawRoundedRect(QRectF(3, 5, 9, 10), 1.4, 1.4)
         painter.drawLine(6, 2, 14, 2)
@@ -92,6 +93,7 @@ class PreviewCanvas(ImageCanvas):
         actions = QHBoxLayout(self.text_actions)
         actions.setContentsMargins(3, 3, 3, 3)
         actions.setSpacing(2)
+        self.text_action_buttons = {}
         for label, copy, signal in (
             ("复制文字", True, self.text_copy_requested), ("删除文字", False, self.text_delete_requested),
         ):
@@ -100,15 +102,22 @@ class PreviewCanvas(ImageCanvas):
             button.setToolTip(label)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-            button.setIcon(text_action_icon(copy, self.devicePixelRatioF()))
+            button.setIcon(text_action_icon(copy, self.devicePixelRatioF(), self.colors["text"]))
             button.setIconSize(QSize(18, 18))
             button.setFixedSize(26, 26)
             button.clicked.connect(signal.emit)
             actions.addWidget(button)
+            self.text_action_buttons[copy] = button
         self.text_actions.adjustSize()
         self.text_actions.hide()
         self.setMouseTracking(True)
         self.setToolTip("拖动内容调整位置，拖动选框角点调整字号。滚轮缩放画布。")
+
+    def set_theme_colors(self, colors):
+        self.colors = colors
+        for copy, button in self.text_action_buttons.items():
+            button.setIcon(text_action_icon(copy, button.devicePixelRatioF(), colors["text"]))
+        self.update()
 
     def set_annotations(self, *annotations):
         self.annotations = annotations
@@ -148,13 +157,17 @@ class PreviewCanvas(ImageCanvas):
             self.update()
 
     def set_split_preview(self, active, before):
-        if active != self.split_mode:
-            self.setToolTip("拖动分割线对比。滚轮缩放，拖动图片平移。" if active else
-                            "拖动内容调整位置，拖动选框角点调整字号。滚轮缩放画布。")
+        changed = active != self.split_mode
         self.split_mode = active
         self.split_before = before
+        if changed:
+            self.retranslate()
         if before is None:
             self.end_split_drag()
+
+    def retranslate(self):
+        self.setToolTip(tr("拖动分割线对比。滚轮缩放，拖动图片平移。" if self.split_mode else
+                           "拖动内容调整位置，拖动选框角点调整字号。滚轮缩放画布。"))
 
     def split_x(self, visible):
         return visible.left() + visible.width() * self.split_position
@@ -178,7 +191,7 @@ class PreviewCanvas(ImageCanvas):
     def display_annotation(self, index):
         settings = self.annotations[index]
         if not settings.content.strip():
-            return replace(settings, content="输入文字", opacity=min(settings.opacity, 60))
+            return replace(settings, content=tr("输入文字"), opacity=min(settings.opacity, 60))
         return settings
 
     def begin_inline(self, index):
@@ -669,7 +682,7 @@ class PreviewCanvas(ImageCanvas):
                 painter.drawLine(tip, center + QPointF(direction * 3, vertical))
 
         metrics = painter.fontMetrics()
-        for label, side, align_right in (("修前", left, False), ("修后", right, True)):
+        for label, side, align_right in ((tr("修前"), left, False), (tr("修后"), right, True)):
             width, height = metrics.horizontalAdvance(label) + 16, metrics.height() + 8
             if side.width() >= width + 20 and side.height() >= height + 20:
                 label_x = side.right() - width - 10 if align_right else side.left() + 10

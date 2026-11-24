@@ -7,6 +7,7 @@ import cv2
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSaveFile, QSize, Qt
 from PySide6.QtGui import QColor, QImage, QImageReader, QImageWriter, QPainter
 
+from editor.i18n import tr
 from geometry.operations import resize_image
 
 
@@ -15,7 +16,7 @@ IMAGE_FILTER = "图片 (*.jpg *.jpeg *.png *.bmp *.webp *.tif *.tiff);;所有文
 
 def format_file_size(size: int) -> str:
     if size < 1024:
-        return f"{size} 字节"
+        return tr("{size} 字节", size=size)
     if size < 1024 ** 2:
         return f"{size / 1024:,.1f} KiB"
     return f"{size / 1024 ** 2:,.1f} MiB"

@@ -4,6 +4,7 @@ from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import QColorDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
+from editor.i18n import tr
 from editor.widgets import DropdownBox
 from .matte import CutoutSettings, CutoutStage
 
@@ -68,7 +69,7 @@ class CutoutPanel(QWidget):
     def activity_text(self) -> str:
         if self.stage is None:
             return ""
-        return f"{self.stage.value}失败" if self.error else f"正在{self.stage.value}…"
+        return tr("{stage}失败" if self.error else "正在{stage}…", stage=tr(self.stage.value))
 
     def set_activity(self, stage: CutoutStage | None = None, *, error: str = "") -> None:
         self.stage = stage
@@ -81,7 +82,7 @@ class CutoutPanel(QWidget):
         hint = ""
         if self.error:
             action = "重试抠图"
-            hint = f"{self.activity_text}。{self.error}"
+            hint = tr("{message}。{error}", message=self.activity_text, error=tr(self.error))
         elif busy:
             action = self.activity_text
             if self.stage is CutoutStage.DOWNLOAD_MODEL:
@@ -90,9 +91,9 @@ class CutoutPanel(QWidget):
             action = "重新抠图" if has_matte else "抠出主体"
             if not has_matte:
                 hint = "首次抠图需下载模型，之后可离线使用。"
-        self.start.setText(action)
+        self.start.setText(tr(action))
         self.start.setEnabled(not busy)
-        self.hint.setText(hint)
+        self.hint.setText(tr(hint))
         self.hint.setVisible(bool(hint))
         self.background_row.setVisible(self.source_has_alpha or has_matte)
         self.background_row.setEnabled(not busy)
@@ -111,7 +112,7 @@ class CutoutPanel(QWidget):
         self.change_settings(replace(self.settings, color=self.selected_color if index == 1 else None))
 
     def pick_color(self):
-        chosen = QColorDialog.getColor(QColor(*self.selected_color), self, "选择背景颜色")
+        chosen = QColorDialog.getColor(QColor(*self.selected_color), self, tr("选择背景颜色"))
         if chosen.isValid():
             self.selected_color = (chosen.red(), chosen.green(), chosen.blue())
             self.change_settings(replace(self.settings, color=self.selected_color))

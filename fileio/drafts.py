@@ -9,6 +9,7 @@ from typing import get_args, get_origin
 from PySide6.QtCore import QByteArray
 
 from cutout.matte import decode_matte
+from editor.i18n import tr
 from editor.pipeline import EditSettings
 from geometry.operations import CROP_RATIOS
 from tone.adjustments import CURVE_X, HUE_BANDS
@@ -22,7 +23,7 @@ DRAFT_VERSION = 5
 
 def save_draft(path: Path, source: Path, edits: EditSettings) -> None:
     if path.suffix.lower() != DRAFT_SUFFIX:
-        raise ValueError(f"草稿文件需要使用 {DRAFT_SUFFIX} 扩展名。")
+        raise ValueError(tr("草稿文件需要使用 {suffix} 扩展名。", suffix=DRAFT_SUFFIX))
     if path.resolve() == source.resolve():
         raise ValueError("草稿文件与原图必须使用不同路径。")
     try:
@@ -43,7 +44,7 @@ def load_draft(path: Path) -> tuple[Path, EditSettings]:
     except (ValueError, RecursionError) as error:
         raise ValueError("草稿文件格式无效。") from error
     if not 1 <= data["version"] <= DRAFT_VERSION:
-        raise ValueError(f"当前版本无法读取格式版本为 {data['version']} 的草稿。")
+        raise ValueError(tr("当前版本无法读取格式版本为 {version} 的草稿。", version=data["version"]))
 
     try:
         source = data["source"]

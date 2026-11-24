@@ -1,5 +1,8 @@
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QCheckBox, QGridLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QWidget
+
+from .i18n import tr
+from .widgets import CheckBox
 
 
 TOOL_GROUPS = (
@@ -13,7 +16,7 @@ TOOL_GROUPS = (
 
 
 def group_names(parameters):
-    return "、".join(label for label, fields in TOOL_GROUPS if any(field in parameters for field in fields))
+    return tr("、").join(tr(label) for label, fields in TOOL_GROUPS if any(field in parameters for field in fields))
 
 
 class ParameterGroups(QWidget):
@@ -25,7 +28,7 @@ class ParameterGroups(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         self.groups = []
         for index, (label, fields) in enumerate(TOOL_GROUPS):
-            checkbox = QCheckBox(label)
+            checkbox = CheckBox(tr(label))
             checkbox.setChecked(label in ("调色", "滤镜"))
             checkbox.toggled.connect(lambda _: self.changed.emit())
             self.groups.append((checkbox, fields))

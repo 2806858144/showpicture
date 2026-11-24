@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (
 )
 
 from fileio.images import format_file_size
+from .i18n import tr
 from .pipeline import output_size
 from .theme import DARK
 from .widgets import DropdownBox, StepSpinBox, checkerboard_brush
@@ -14,7 +15,7 @@ from .worker import ExportPreviewTask
 class ExportDialog(QDialog):
     def __init__(self, original, settings, pool, parent=None, *, face_analysis=None):
         super().__init__(parent)
-        self.setWindowTitle("导出图片")
+        self.setWindowTitle(tr("导出图片"))
         self.original = original
         self.settings = settings
         self.pool = pool
@@ -28,25 +29,25 @@ class ExportDialog(QDialog):
         self.closed = False
 
         self.format = DropdownBox()
-        self.format.setAccessibleName("文件格式")
+        self.format.setAccessibleName(tr("文件格式"))
         self.format.addItem("PNG", b"png")
         self.format.addItem("JPEG", b"jpeg")
-        self.jpeg_background_notice = QLabel("透明区域将填充为白色")
+        self.jpeg_background_notice = QLabel(tr("透明区域将填充为白色"))
         self.jpeg_background_notice.setObjectName("fileInfo")
         format_options = QVBoxLayout()
         format_options.addWidget(self.format)
         format_options.addWidget(self.jpeg_background_notice)
         self.quality = StepSpinBox()
-        self.quality.setAccessibleName("JPEG 质量")
+        self.quality.setAccessibleName(tr("JPEG 质量"))
         self.quality.setRange(1, 100)
         self.quality.setValue(95)
         self.scale = DropdownBox()
-        self.scale.setAccessibleName("输出缩放比例")
+        self.scale.setAccessibleName(tr("输出缩放比例"))
         self.scale.addItem("100%", 100)
         self.scale.addItem("50%", 50)
-        self.scale.addItem("自定义")
+        self.scale.addItem(tr("自定义"))
         self.custom_scale = StepSpinBox()
-        self.custom_scale.setAccessibleName("自定义缩放百分比")
+        self.custom_scale.setAccessibleName(tr("自定义缩放百分比"))
         self.custom_scale.setRange(1, 100)
         self.custom_scale.setSuffix("%")
         self.custom_scale.setValue(75)
@@ -58,25 +59,25 @@ class ExportDialog(QDialog):
         scale_options = QVBoxLayout()
         scale_options.addLayout(scale_controls)
         scale_options.addWidget(self.dimensions)
-        self.preview = QLabel("正在生成导出预览…")
+        self.preview = QLabel(tr("正在生成导出预览…"))
         self.preview.setObjectName("exportPreview")
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         unit = self.fontMetrics().height()
         self.preview.setMinimumSize(QSize(unit * 24, unit * 13))
-        self.size_label = QLabel("正在计算…")
+        self.size_label = QLabel(tr("正在计算…"))
         height, width = original.shape[:2]
         self.full_size = output_size(width, height, settings)
         self.form = QFormLayout()
-        self.form.addRow("文件格式", format_options)
-        self.form.addRow("JPEG 质量", self.quality)
-        self.form.addRow("输出尺寸", scale_options)
-        self.form.addRow("文件大小", self.size_label)
+        self.form.addRow(tr("文件格式"), format_options)
+        self.form.addRow(tr("JPEG 质量"), self.quality)
+        self.form.addRow(tr("输出尺寸"), scale_options)
+        self.form.addRow(tr("文件大小"), self.size_label)
 
         buttons = QDialogButtonBox()
-        self.save_button = buttons.addButton("选择保存位置…", QDialogButtonBox.ButtonRole.AcceptRole)
+        self.save_button = buttons.addButton(tr("选择保存位置…"), QDialogButtonBox.ButtonRole.AcceptRole)
         self.save_button.setObjectName("primary")
         self.save_button.setEnabled(False)
-        buttons.addButton("取消", QDialogButtonBox.ButtonRole.RejectRole)
+        buttons.addButton(tr("取消"), QDialogButtonBox.ButtonRole.RejectRole)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout = QVBoxLayout(self)
@@ -109,10 +110,10 @@ class ExportDialog(QDialog):
         self.update_jpeg_notice(image_format, dimensions)
         self.custom_scale.setVisible(self.scale.currentData() is None)
         width, height = dimensions
-        self.dimensions.setText(f"{width} × {height} 像素")
+        self.dimensions.setText(tr("{width} × {height} 像素", width=width, height=height))
         self.data = None
         self.save_button.setEnabled(False)
-        self.size_label.setText("正在计算…")
+        self.size_label.setText(tr("正在计算…"))
         self.size_label.setToolTip("")
         self.timer.start()
 
@@ -144,9 +145,9 @@ class ExportDialog(QDialog):
             return
         self.timer.stop()
         if error:
-            self.preview.setText("无法生成导出预览")
-            self.size_label.setText("编码失败")
-            self.size_label.setToolTip(error)
+            self.preview.setText(tr("无法生成导出预览"))
+            self.size_label.setText(tr("编码失败"))
+            self.size_label.setToolTip(tr(error))
             return
         self.data = data
         if thumbnail.hasAlphaChannel():
@@ -158,8 +159,8 @@ class ExportDialog(QDialog):
         else:
             pixmap = QPixmap.fromImage(thumbnail)
         self.preview.setPixmap(pixmap)
-        self.size_label.setText(f"约 {format_file_size(data.size())}")
-        self.size_label.setToolTip(f"{data.size():,} 字节")
+        self.size_label.setText(tr("约 {size}", size=format_file_size(data.size())))
+        self.size_label.setToolTip(tr("{size:,} 字节", size=data.size()))
         self.save_button.setEnabled(True)
 
     def done(self, result: int) -> None:

@@ -4,6 +4,7 @@ from PySide6.QtWidgets import (
     QGridLayout, QLabel, QPushButton, QSizePolicy, QStackedWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
+from editor.i18n import tr
 from editor.widgets import DragScrollArea, PanelTabBar, SliderRow, panel_heading
 from editor.worker import FaceThumbnailTask
 from fileio.images import rgb_on_white, to_qimage
@@ -63,6 +64,7 @@ class FilterPanel(QWidget):
         self.mode = self.IMAGE
         self.syncing = False
         self.source = self.face_analysis = None
+        self.face_count = None
         self.requested_thumbnails = False
         self.tiles = {}
         self.favorite_buttons = {}
@@ -183,15 +185,7 @@ class FilterPanel(QWidget):
         return FilterPanel.FACE if key in FACE_PRESETS else FilterPanel.IMAGE
 
     def update_favorites(self):
-        for key, buttons in self.favorite_buttons.items():
-            saved = key in self.favorites
-            name = self.presets[key].name
-            for button in buttons:
-                button.setChecked(saved)
-                button.setText("★" if saved else "☆")
-                label = f"取消收藏：{name}" if saved else f"收藏：{name}"
-                button.setAccessibleName(label)
-                button.setToolTip(label)
+        self.update_favorite_captions()
         self.empty_favorites.setVisible(not self.favorites)
         for mode, (group, grid) in enumerate(self.favorite_groups):
             while grid.count():
@@ -202,6 +196,21 @@ class FilterPanel(QWidget):
                 grid.addWidget(tile, index // 2, index % 2)
                 tile.show()
             group.setVisible(bool(keys))
+
+    def update_favorite_captions(self):
+        for key, buttons in self.favorite_buttons.items():
+            saved = key in self.favorites
+            name = tr(self.presets[key].name)
+            for button in buttons:
+                button.setChecked(saved)
+                button.setText("★" if saved else "☆")
+                label = tr("取消收藏：{name}" if saved else "收藏：{name}", name=name)
+                button.setAccessibleName(label)
+                button.setToolTip(label)
+
+    def retranslate(self):
+        self.update_favorite_captions()
+        self.set_face_count(self.face_count)
 
     def toggle_favorite(self, key, checked):
         if checked and key not in self.favorites:
@@ -216,6 +225,7 @@ class FilterPanel(QWidget):
         previous_face = self.edits[self.FACE]
         self.edits[:] = image_filter, face_filter
         if previous_face != face_filter:
+            self.face_count = None
             self.face_info.clear()
         for mode, button in enumerate(self.clear_buttons):
             button.setChecked(not self.edits[mode].preset_id)
@@ -253,8 +263,8 @@ class FilterPanel(QWidget):
             available = edit.preset_id in self.favorites
         self.intensity.setVisible(available)
         label = "人脸滤镜强度" if self.mode == self.FACE else "滤镜强度"
-        self.intensity.title.setText(label if self.tabs.currentIndex() == self.FAVORITES else "强度")
-        self.intensity.slider.setAccessibleName(label)
+        self.intensity.title.setText(tr(label if self.tabs.currentIndex() == self.FAVORITES else "强度"))
+        self.intensity.slider.setAccessibleName(tr(label))
         self.syncing = True
         self.intensity.slider.setValue(edit.strength)
         self.syncing = False
@@ -270,7 +280,8 @@ class FilterPanel(QWidget):
         self.changed.emit()
 
     def set_face_count(self, count):
-        label = "" if count is None else f"检测到 {count} 张人脸" if count else "未检测到人脸"
+        self.face_count = count
+        label = "" if count is None else tr("检测到 {count} 张人脸", count=count) if count else tr("未检测到人脸")
         self.face_info.setText(label)
         self.sync_intensity()
 

@@ -1,14 +1,15 @@
 from collections import deque
 from dataclasses import replace
+from functools import partial
 from os.path import abspath
 from pathlib import Path
 import json
 import numpy as np
 
 from PySide6.QtCore import QEvent, QPropertyAnimation, QSettings, QSize, QThreadPool, QTimer, Qt
-from PySide6.QtGui import QAction, QImage, QKeySequence, QPixmap
+from PySide6.QtGui import QAction, QColor, QImage, QKeySequence, QPalette, QPixmap
 from PySide6.QtWidgets import (
-    QAbstractButton, QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+    QAbstractButton, QAbstractSpinBox, QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
     QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu,
     QMenuBar, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSizePolicy, QStackedWidget,
     QStyle, QTextEdit, QVBoxLayout, QWidget,
@@ -32,23 +33,29 @@ from tone.panel import TonePanel
 from tone.adjustments import auto_tone
 from tone.styles import LOOKS, ColorFeatures, fit_style, record_style
 from .batch_dialog import BatchExportDialog
+from .confirmation_dialog import ConfirmationDialog
 from .parameter_groups import ParameterGroups, group_names
 from .preview import PreviewCanvas
 from .export_dialog import ExportDialog
+from .i18n import LANGUAGES, UiText, set_language, tr
 from .pipeline import FULL_FRAME, EditSettings, FaceAnalysis, color_analysis_image, output_size, source_projection
 from .preview_cache import PreviewCache
-from .theme import STYLESHEET, THEMES, apply_window_caption
-from .theme_transition import ThemeButton, ThemeReveal
-from .tool_navigation import ToolNavigation, tool_icon
+from .settings_page import SettingsPage
+from .theme import (
+    COLOR_STYLES, DEFAULT_ACCENT, DEFAULT_COLOR_STYLE, STYLESHEET, THEME_MODES,
+    apply_window_caption, normalize_accent, theme_colors,
+)
+from .theme_page import ThemePage
+from .theme_transition import ThemeButton, ThemeFade, motion_enabled
+from .tool_navigation import COMPACT_NAVIGATION_WIDTH, ToolNavigation, tool_icon
 from .widgets import (
-    CompareButton, DefaultSlider, DragScrollArea, DropdownBox, DropdownButton, ElidedLabel, GeometryButton,
+    CheckBox, CompareButton, DefaultSlider, DragScrollArea, DropdownBox, DropdownButton, ElidedLabel, GeometryButton,
     OpenImageButton, SliderRow, panel_heading,
 )
 from .worker import CutoutTask, RenderTask, brightness_histogram
 
 
 FINE_ROTATION_LIMIT = 45
-COMPACT_NAVIGATION_WIDTH = 950
 REPAIR_HELP = "点击或拖过污点，松开后应用修复。\n放大后按住 Shift 拖动可平移。\nCtrl+Z 撤销上一笔。"
 
 
@@ -57,10 +64,14 @@ class EditorWindow(QMainWindow):
         super().__init__()
         self.setAcceptDrops(True)
         self.preferences = QSettings("ShowPicture", "ShowPicture")
+        set_language("zh_CN")
+        self.language = "zh_CN"
         self.original = None
         self.face_analysis = None
         self.preview_caches = {}
         self.source_path = None
+        self.source_bytes = None
+        self.beauty_face_count = None
         self.draft_path = None
         self.saved_draft_edits = EditSettings()
         self.draft_source_changed = False
@@ -81,9 +92,10 @@ class EditorWindow(QMainWindow):
         self.discard_cutout_result = False
         self.preview_pending = False
         self.preview_error = ""
-        self.file_message = ""
+        self.file_message = None
         self.compare_key_held = False
         self.closing = False
+        self.confirmation = None
         self.history = deque(maxlen=60)
         self.redo_history = deque(maxlen=60)
         self.current_edits = EditSettings()
@@ -104,9 +116,23 @@ class EditorWindow(QMainWindow):
         self.status_hint_timer = QTimer(self, singleShot=True, interval=2000)
         self.status_hint_timer.timeout.connect(self.update_status)
         self.build_ui()
+        self.ui_text = UiText(self)
+        self.theme_page = ThemePage()
+        self.theme_page.back_requested.connect(lambda: self.show_settings_page(self.tools))
+        self.theme_page.mode_requested.connect(self.apply_theme)
+        self.theme_page.accent_requested.connect(lambda accent: self.apply_theme(self.theme_mode, accent))
+        self.theme_page.style_requested.connect(lambda style: self.apply_theme(self.theme_mode, color_style=style))
+        self.theme_page.pure_black_requested.connect(lambda pure: self.apply_theme(self.theme_mode, pure_black=pure))
+        self.workspace.addWidget(self.theme_page)
         QApplication.instance().installEventFilter(self)
-        self.theme_reveal = ThemeReveal(self)
+        self.theme_fade = ThemeFade(self)
+        self.theme_accent = normalize_accent(self.preferences.value("themeAccent", DEFAULT_ACCENT, type=str)) or DEFAULT_ACCENT
+        color_style = self.preferences.value("themeColorStyle", DEFAULT_COLOR_STYLE, type=str)
+        self.theme_color_style = color_style if color_style in COLOR_STYLES else DEFAULT_COLOR_STYLE
+        self.theme_pure_black = self.preferences.value("themePureBlack", False, type=bool)
         self.set_theme(self.preferences.value("theme", "dark", type=str))
+        QApplication.styleHints().colorSchemeChanged.connect(self.sync_system_theme, Qt.ConnectionType.QueuedConnection)
+        self.apply_language(self.preferences.value("language", "zh_CN", type=str), persist=False)
         available = self.screen().availableGeometry().size()
         unit = self.fontMetrics().height()
         self.resize(QSize(1150, 760).boundedTo(available - QSize(unit * 2, unit * 4)))
@@ -140,8 +166,7 @@ class EditorWindow(QMainWindow):
         menu_bar.addMenu(file_menu)
         self.open_action = file_menu.addAction("打开图片", self.open_image)
         self.open_action.setShortcut(QKeySequence.StandardKey.Open)
-        open_shortcut = self.open_action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
-        self.open_button.setToolTip(f"打开图片（{open_shortcut}）")
+        self.open_shortcut = self.open_action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
         file_menu.addAction("打开草稿…", self.open_draft)
         self.save_draft_action = file_menu.addAction("保存草稿", self.save_draft)
         self.save_draft_action.setShortcut(QKeySequence.StandardKey.Save)
@@ -182,11 +207,12 @@ class EditorWindow(QMainWindow):
         self.bar_layout.addWidget(self.theme_button)
         layout.addWidget(toolbar)
 
+        self.workspace = QStackedWidget()
         self.body = QWidget()
         body_layout = QHBoxLayout(self.body)
         body_layout.setContentsMargins(0, 0, 0, 0)
         body_layout.setSpacing(0)
-        self.canvas = PreviewCanvas(f"拖入一张图片，或按 {open_shortcut} 打开")
+        self.canvas = PreviewCanvas("")
         self.canvas.setAccessibleName("图像画布")
         self.canvas.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.canvas.resolution_changed.connect(self.change_preview_resolution)
@@ -308,6 +334,14 @@ class EditorWindow(QMainWindow):
         self.cutout.requested.connect(self.start_cutout)
         self.cutout.changed.connect(self.schedule_preview)
         self.add_panel(self.cutout, "抠图换底")
+        self.tools_index = self.tool_navigation.count()
+        self.tool_navigation.add_tool("工具")
+        self.tools = SettingsPage()
+        self.tools.back_requested.connect(self.return_to_editor)
+        self.tools.language_requested.connect(self.apply_language)
+        self.tools.theme_requested.connect(self.open_theme_settings)
+        self.workspace.addWidget(self.body)
+        self.workspace.addWidget(self.tools)
         self.text_required_notice = QLabel("请先添加文本", self.canvas)
         self.text_required_notice.setObjectName("textRequiredNotice")
         self.text_required_notice.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -315,9 +349,14 @@ class EditorWindow(QMainWindow):
         self.text_required_timer = QTimer(self, singleShot=True, interval=1800)
         self.text_required_timer.timeout.connect(self.text_required_notice.hide)
         body_layout.addWidget(self.tabs)
-        body_layout.addWidget(self.tool_navigation)
-        layout.addWidget(self.body, 1)
-        layout.addWidget(self.build_status_bar())
+        main = QHBoxLayout()
+        main.setContentsMargins(0, 0, 0, 0)
+        main.setSpacing(0)
+        main.addWidget(self.workspace, 1)
+        main.addWidget(self.tool_navigation)
+        layout.addLayout(main, 1)
+        self.status_bar = self.build_status_bar()
+        layout.addWidget(self.status_bar)
 
         self.sliders = self.tabs.findChildren(DefaultSlider)
         for slider in self.sliders:
@@ -369,7 +408,7 @@ class EditorWindow(QMainWindow):
         self.rotation_adjust.slider.setToolTip("顺时针为正，可用来拉直画面")
         self.rotation_adjust.slider.valueChanged.connect(self.schedule_preview)
         layout.addWidget(self.rotation_adjust)
-        self.crop_rotation_corners = QCheckBox("裁去旋转空角")
+        self.crop_rotation_corners = CheckBox("裁去旋转空角")
         self.crop_rotation_corners.setToolTip("居中裁剪旋转后的画面，保留当前宽高比并去掉空角")
         self.crop_rotation_corners.toggled.connect(self.schedule_preview)
         layout.addWidget(self.crop_rotation_corners)
@@ -383,7 +422,7 @@ class EditorWindow(QMainWindow):
             row.slider.valueChanged.connect(self.schedule_preview)
 
         layout.addSpacing(10)
-        self.grid = QCheckBox("显示构图参考线")
+        self.grid = CheckBox("显示构图参考线")
         self.grid.toggled.connect(self.update_grid)
         layout.addWidget(self.grid)
         layout.addStretch()
@@ -444,9 +483,22 @@ class EditorWindow(QMainWindow):
         else:
             page = widget
         self.tabs.addWidget(page)
-        self.tool_navigation.addItem(label)
+        self.tool_navigation.add_tool(label)
 
     def toggle_tool_panel(self, index: int) -> None:
+        if index == self.tools_index:
+            if self.workspace.currentWidget() is self.body:
+                self.show_settings_page(self.tools)
+            else:
+                self.return_to_editor()
+            return
+        if self.original is None:
+            return
+        if self.workspace.currentWidget() is not self.body:
+            self.return_to_editor()
+            if index == self.tabs.currentIndex():
+                self.set_tool_panel_visible(True)
+                return
         if index == self.tabs.currentIndex():
             self.set_tool_panel_visible(self.tabs.isHidden())
         else:
@@ -454,10 +506,55 @@ class EditorWindow(QMainWindow):
 
     def set_tool_panel_visible(self, visible: bool) -> None:
         self.tabs.setVisible(visible)
-        self.tool_navigation.set_active_tool(self.tabs.currentIndex(), visible)
+        if self.workspace.currentWidget() is self.body:
+            self.tool_navigation.set_active_tool(self.tabs.currentIndex(), visible)
         if visible and self.tabs.currentWidget() is self.repair_page:
             self.split_compare.setChecked(False)
         self.update_grid()
+
+    def show_settings_page(self, page):
+        self.theme_fade.clear()
+        self.workspace.setCurrentWidget(page)
+        self.status_bar.hide()
+        self.tool_navigation.set_active_tool(self.tools_index, True)
+        page.header.back.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def return_to_editor(self):
+        self.theme_fade.clear()
+        self.workspace.setCurrentWidget(self.body)
+        self.status_bar.show()
+        self.tool_navigation.set_active_tool(self.tabs.currentIndex(), not self.tabs.isHidden())
+        self.tool_navigation.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def open_theme_settings(self):
+        self.theme_page.preview.set_image(self.edited_preview)
+        self.show_settings_page(self.theme_page)
+
+    def apply_language(self, code, *, persist=True):
+        self.language = code if code in LANGUAGES else "zh_CN"
+        set_language(self.language)
+        self.ui_text.refresh()
+        if persist:
+            self.preferences.setValue("language", self.language)
+        self.tool_navigation.refresh(self.colors)
+        self.update_theme_controls()
+        self.open_button.setToolTip(tr("打开图片（{shortcut}）", shortcut=self.open_shortcut))
+        self.canvas.placeholder = tr("拖入一张图片，或按 {shortcut} 打开", shortcut=self.open_shortcut)
+        self.canvas.retranslate()
+        self.canvas.update()
+        self.tone.hue_name.setText(self.tone.hue_group.checkedButton().accessibleName())
+        for header, _ in self.tone.sections:
+            header.toggle.retranslate()
+        self.filters.retranslate()
+        self.local_tone.retranslate()
+        self.cutout.sync_controls()
+        self.text.retranslate()
+        self.text.set_layers(self.text_layers, self.active_text_index)
+        self.update_repair_help()
+        self.update_file_info()
+        self.set_beauty_face_count(self.beauty_face_count)
+        self.update_availability()
+        self.update_status()
 
     def clear_tab_effect(self) -> None:
         self.tab_animation.setTargetObject(None)
@@ -478,23 +575,50 @@ class EditorWindow(QMainWindow):
         self.tab_animation.start()
 
     def toggle_theme(self) -> None:
-        name = "light" if self.theme_name == "dark" else "dark"
-        animate = (
-            self.isVisible()
-            and QApplication.isEffectEnabled(Qt.UIEffect.UI_General)
-            and self.style().styleHint(QStyle.StyleHint.SH_Widget_Animation_Duration)
+        self.apply_theme("light" if self.theme_name == "dark" else "dark")
+
+    @staticmethod
+    def effective_theme(mode: str) -> str:
+        if mode == "auto":
+            return "light" if QApplication.styleHints().colorScheme() == Qt.ColorScheme.Light else "dark"
+        return mode
+
+    def sync_system_theme(self):
+        if self.theme_mode == "auto":
+            self.apply_theme("auto")
+
+    def apply_theme(self, mode, accent=None, *, color_style=None, pure_black=None):
+        accent = self.theme_accent if accent is None else normalize_accent(accent)
+        color_style = self.theme_color_style if color_style is None else color_style
+        pure_black = self.theme_pure_black if pure_black is None else pure_black
+        if mode not in THEME_MODES or accent is None or color_style not in COLOR_STYLES:
+            return
+        settings_changed = (mode, accent, color_style, pure_black) != (
+            self.theme_mode, self.theme_accent, self.theme_color_style, self.theme_pure_black,
         )
+        colors_changed = theme_colors(self.effective_theme(mode), accent, color_style, pure_black) != self.colors
+        if not settings_changed and not colors_changed:
+            return
+        animate = colors_changed and self.isVisible() and motion_enabled(self)
         frame = self.grab() if animate else QPixmap()
-        self.theme_reveal.clear()
-        self.set_theme(name)
-        self.preferences.setValue("theme", name)
+        self.theme_mode, self.theme_accent = mode, accent
+        self.theme_color_style, self.theme_pure_black = color_style, pure_black
+        if colors_changed:
+            self.theme_fade.clear()
+            self.set_theme(mode)
+        else:
+            self.update_theme_controls()
+        if settings_changed:
+            self.preferences.setValue("theme", mode)
+            self.preferences.setValue("themeAccent", accent)
+            self.preferences.setValue("themeColorStyle", color_style)
+            self.preferences.setValue("themePureBlack", pure_black)
         if animate and not frame.isNull():
-            origin = self.theme_button.mapTo(self, self.theme_button.rect().center())
-            self.theme_reveal.start(frame, origin)
+            self.theme_fade.start(frame)
 
     def resizeEvent(self, event) -> None:
-        if hasattr(self, "theme_reveal"):
-            self.theme_reveal.clear()
+        if hasattr(self, "theme_fade"):
+            self.theme_fade.clear()
         super().resizeEvent(event)
         self.tool_navigation.set_compact(event.size().width() < COMPACT_NAVIGATION_WIDTH)
         if hasattr(self, "text_required_notice") and self.text_required_notice.isVisible():
@@ -518,20 +642,33 @@ class EditorWindow(QMainWindow):
         self.text_required_notice.raise_()
         self.text_required_timer.start()
 
-    def set_theme(self, name: str) -> None:
-        self.theme_name = name if name in THEMES else "dark"
-        name = self.theme_name
-        self.colors = THEMES[name]
+    def update_theme_controls(self):
+        self.theme_button.set_appearance(self.theme_name, self.colors["text"], automatic=self.theme_mode == "auto")
+        self.tools.set_appearance(self.language, self.colors)
+        self.theme_page.set_appearance(
+            self.theme_mode, self.theme_accent, self.colors, self.theme_color_style, self.theme_pure_black,
+        )
+
+    def set_theme(self, mode: str) -> None:
+        self.theme_mode = mode if mode in THEME_MODES else "dark"
+        self.theme_name = name = self.effective_theme(self.theme_mode)
+        self.colors = theme_colors(name, self.theme_accent, self.theme_color_style, self.theme_pure_black)
+        palette = self.palette()
+        palette.setColor(QPalette.ColorRole.Accent, QColor(self.colors["accent"]))
+        palette.setColor(QPalette.ColorRole.Highlight, QColor(self.colors["text_selected"]))
+        palette.setColor(QPalette.ColorRole.HighlightedText, QColor(self.colors["text_selected_label"]))
+        self.setPalette(palette)
         self.setStyleSheet(STYLESHEET.substitute(self.colors))
         apply_window_caption(self, self.colors, dark=name == "dark")
-        for button in (self.open_button, self.compare, self.split_compare, *self.geometry_buttons):
+        for button in (self.open_button, self.compare, self.split_compare, self.picker, *self.geometry_buttons):
             button.colors = self.colors
             button.update()
-        self.theme_button.set_appearance(name == "light", self.colors["text"])
         self.crop_button.setIcon(tool_icon(0, self.colors["text"], self.crop_button.devicePixelRatioF()))
         self.text.set_theme(self.colors, light=name == "light")
         self.tool_navigation.refresh(self.colors)
-        for widget in (self.canvas, self.tone.curve, self.tone.histogram, *self.sliders):
+        self.update_theme_controls()
+        self.canvas.set_theme_colors(self.colors)
+        for widget in (self.tone.curve, self.tone.histogram, *self.sliders):
             widget.colors = self.colors
             widget.update()
         if not self.canvas.minimumWidth():
@@ -559,14 +696,14 @@ class EditorWindow(QMainWindow):
             self.filename.set_full_text(name, suffix=" •" if unexported else "")
             details = [name]
             if unexported:
-                details.append("有未导出的修改")
+                details.append(tr("有未导出的修改"))
             if draft_unsaved:
-                details.append("有未保存到草稿的修改")
+                details.append(tr("有未保存到草稿的修改"))
             if self.export_queue.get(self.queue_source()) == self.current_edits:
-                details.append("当前编辑已加入导出队列")
+                details.append(tr("当前编辑已加入导出队列"))
             self.filename.setToolTip("\n".join(details))
         self.tabs.setEnabled(loaded)
-        self.tool_navigation.setEnabled(loaded)
+        self.tool_navigation.set_editing_available(loaded)
         self.compare.setEnabled(loaded)
         self.split_compare.setEnabled(loaded)
         self.reset_action.setEnabled(has_edits)
@@ -576,7 +713,7 @@ class EditorWindow(QMainWindow):
         self.paste_parameters_action.setEnabled(loaded and bool(self.copied_parameters))
         self.batch_export_action.setEnabled(self.export_task is None)
         self.enqueue_action.setEnabled(loaded)
-        self.export_queue_action.setText(f"导出队列（{len(self.export_queue)}）…")
+        self.export_queue_action.setText(tr("导出队列（{count}）…", count=len(self.export_queue)))
         self.export_queue_action.setEnabled(bool(self.export_queue) and self.export_task is None)
         self.save_draft_action.setEnabled(loaded)
         can_export = loaded and self.export_task is None
@@ -601,12 +738,12 @@ class EditorWindow(QMainWindow):
         self.schedule_preview()
 
     def open_image(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "打开图片", "", IMAGE_FILTER)
+        path, _ = QFileDialog.getOpenFileName(self, tr("打开图片"), "", tr(IMAGE_FILTER))
         if path:
             self.load_path(path)
 
     def open_draft(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "打开草稿", "", DRAFT_FILTER)
+        path, _ = QFileDialog.getOpenFileName(self, tr("打开草稿"), "", tr(DRAFT_FILTER))
         if path:
             self.load_path(path)
 
@@ -621,7 +758,7 @@ class EditorWindow(QMainWindow):
         path = self.draft_path
         if path is None:
             suggestion = self.source_path.with_suffix(DRAFT_SUFFIX)
-            picker = QFileDialog(self, "保存草稿", str(suggestion.parent), DRAFT_FILTER)
+            picker = QFileDialog(self, tr("保存草稿"), str(suggestion.parent), tr(DRAFT_FILTER))
             picker.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
             picker.setDefaultSuffix(DRAFT_SUFFIX[1:])
             picker.selectFile(suggestion.name)
@@ -634,31 +771,39 @@ class EditorWindow(QMainWindow):
         try:
             save_draft(path, self.source_path, self.current_edits)
         except (OSError, ValueError) as error:
-            QMessageBox.warning(self, "保存草稿失败", str(error))
+            QMessageBox.warning(self, tr("保存草稿失败"), tr(str(error)))
             return False
         self.draft_path = path
         self.saved_draft_edits = self.current_edits
         self.draft_source_changed = False
         self.update_availability()
-        self.file_message = f"已保存草稿 {path.name}"
+        self.file_message = partial(tr, "已保存草稿 {file}", file=path.name)
         self.file_message_timer.start()
         self.update_status()
         return True
 
+    def confirm_choice(self, title, message, labels, *, default):
+        buttons = QDialogButtonBox.StandardButton
+        if self.confirmation is not None:
+            self.confirmation.raise_()
+            return buttons.Cancel
+        prompt = ConfirmationDialog(self, title, message, labels, default=default)
+        self.confirmation = prompt
+        try:
+            return buttons(prompt.exec())
+        finally:
+            self.confirmation = None
+            prompt.deleteLater()
+
     def confirm_leave_draft(self) -> bool:
         if not self.has_unsaved_draft():
             return True
-        buttons = QMessageBox.StandardButton
-        prompt = QMessageBox(
-            QMessageBox.Icon.Question, "保存草稿", "当前编辑有尚未保存到草稿的修改。是否保存？",
-            buttons.Save | buttons.Discard | buttons.Cancel, self,
+        buttons = QDialogButtonBox.StandardButton
+        choice = self.confirm_choice(
+            tr("保存草稿"), tr("当前编辑有尚未保存到草稿的修改。是否保存？"),
+            {buttons.Save: tr("保存草稿"), buttons.Discard: tr("放弃修改"), buttons.Cancel: tr("取消")},
+            default=buttons.Save,
         )
-        prompt.button(buttons.Save).setText("保存草稿")
-        prompt.button(buttons.Discard).setText("放弃修改")
-        prompt.button(buttons.Cancel).setText("取消")
-        prompt.setDefaultButton(buttons.Save)
-        choice = buttons(prompt.exec())
-        prompt.deleteLater()
         if choice == buttons.Save:
             return self.save_draft()
         return choice == buttons.Discard
@@ -694,6 +839,7 @@ class EditorWindow(QMainWindow):
             if (event_type == QEvent.Type.KeyPress and not event.isAutoRepeat()
                     and event.modifiers() == Qt.KeyboardModifier.NoModifier and self.compare.isEnabled()
                     and isinstance(watched, QWidget) and watched.window() is self
+                    and self.workspace.currentWidget() is self.body
                     and QApplication.activePopupWidget() is None):
                 focus = QApplication.focusWidget()
                 if (focus is not self.text.layer_list
@@ -720,7 +866,7 @@ class EditorWindow(QMainWindow):
                 source_path, edits = load_draft(draft_path)
                 if not source_path.is_file():
                     located, _ = QFileDialog.getOpenFileName(
-                        self, f"重新定位原图 · {source_path.name}", str(draft_path.parent), IMAGE_FILTER,
+                        self, tr("重新定位原图 · {file}", file=source_path.name), str(draft_path.parent), tr(IMAGE_FILTER),
                     )
                     if not located:
                         return
@@ -729,7 +875,7 @@ class EditorWindow(QMainWindow):
             original = load_image(str(source_path))
             thumbnail = to_qimage(resize_for_preview(original))
         except (OSError, ValueError) as error:
-            QMessageBox.warning(self, "打开失败", str(error))
+            QMessageBox.warning(self, tr("打开失败"), tr(str(error)))
             return
         self.canvas.finish_inline()
         self.canvas.end_mask_drag()
@@ -753,16 +899,11 @@ class EditorWindow(QMainWindow):
         self.split_frames.clear()
         self.split_before = None
         self.canvas.split_position = 0.5
-        height, width = original.shape[:2]
-        dimensions = f"原图 {width} × {height}"
         try:
-            size = self.source_path.stat().st_size
+            self.source_bytes = self.source_path.stat().st_size
         except OSError:
-            self.file_info.setText(dimensions)
-            self.file_info.setToolTip("")
-        else:
-            self.file_info.setText(f"{dimensions}  ·  {format_file_size(size)}")
-            self.file_info.setToolTip(f"原图文件大小：{size:,} 字节")
+            self.source_bytes = None
+        self.update_file_info()
         self.history.clear()
         self.redo_history.clear()
         self.gesture_start = None
@@ -771,10 +912,21 @@ class EditorWindow(QMainWindow):
         self.apply_settings(edits)
         self.filters.set_source(original, self.face_analysis)
         self.tone.set_histogram(brightness_histogram(to_array(thumbnail)))
-        self.face_info.clear()
+        self.set_beauty_face_count(None)
         self.update_availability()
         self.show_image()
+        if self.workspace.currentWidget() is not self.body:
+            self.return_to_editor()
         self.canvas.setFocus()
+
+    def update_file_info(self):
+        if self.original is None:
+            return
+        height, width = self.original.shape[:2]
+        dimensions = tr("原图 {width} × {height}", width=width, height=height)
+        size = self.source_bytes
+        self.file_info.setText(dimensions if size is None else f"{dimensions}  ·  {format_file_size(size)}")
+        self.file_info.setToolTip("" if size is None else tr("原图文件大小：{size:,} 字节", size=size))
 
     def reset_edits(self) -> None:
         self.canvas.finish_inline()
@@ -881,7 +1033,7 @@ class EditorWindow(QMainWindow):
         dialog = CropDialog(to_qimage(resize_for_preview(rotated)), self.crop, self,
                             source_size=QSize(width, height), crop_ratio=self.crop_ratio)
         if self.current_edits.geometry != Corrections() or self.current_edits.rotation_angle:
-            dialog.setWindowTitle("裁剪原始画幅（裁剪后应用构图调整）")
+            dialog.setWindowTitle(tr("裁剪原始画幅（裁剪后应用构图调整）"))
         dialog.canvas.colors = self.colors
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.crop = dialog.canvas.box
@@ -965,7 +1117,7 @@ class EditorWindow(QMainWindow):
         current = task.original is self.original and not self.discard_cutout_result
         if current and error:
             self.cutout.set_activity(self.cutout.stage, error=error)
-            self.file_message = f"{self.cutout.activity_text} · 可重试"
+            self.file_message = lambda: tr("{message} · 可重试", message=self.cutout.activity_text)
             self.file_message_timer.start()
         else:
             self.cutout.set_activity()
@@ -991,27 +1143,27 @@ class EditorWindow(QMainWindow):
         self.styles_menu.clear()
         for group in (LOOKS, self.saved_styles):
             for name, features in group.items():
-                action = self.styles_menu.addAction(name)
+                action = self.styles_menu.addAction(tr(name) if group is LOOKS else name)
                 action.triggered.connect(lambda checked=False, target=features: self.apply_style(target))
             if group:
                 self.styles_menu.addSeparator()
-        self.styles_menu.addAction("记录当前调色特征…", self.save_style)
+        self.styles_menu.addAction(tr("记录当前调色特征…"), self.save_style)
         self.styles_menu.addAction(self.delete_style_action)
 
     def delete_style(self):
         if not self.saved_styles:
             return
         dialog = QDialog(self)
-        dialog.setWindowTitle("删除自定义调色风格")
+        dialog.setWindowTitle(tr("删除自定义调色风格"))
         layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel("选择要删除的风格"))
+        layout.addWidget(QLabel(tr("选择要删除的风格")))
         choice = DropdownBox()
-        choice.setAccessibleName("选择要删除的风格")
+        choice.setAccessibleName(tr("选择要删除的风格"))
         choice.addItems(list(self.saved_styles))
         layout.addWidget(choice)
         buttons = QDialogButtonBox()
-        buttons.addButton("删除", QDialogButtonBox.ButtonRole.AcceptRole)
-        buttons.addButton("取消", QDialogButtonBox.ButtonRole.RejectRole)
+        buttons.addButton(tr("删除"), QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.addButton(tr("取消"), QDialogButtonBox.ButtonRole.RejectRole)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
@@ -1034,12 +1186,12 @@ class EditorWindow(QMainWindow):
         self.apply_settings(replace(self.current_edits, tone=tone))
 
     def save_style(self):
-        name, accepted = QInputDialog.getText(self, "记录当前调色特征", "风格名称")
+        name, accepted = QInputDialog.getText(self, tr("记录当前调色特征"), tr("风格名称"))
         name = name.strip()
         if not accepted or not name:
             return
         if name in LOOKS or name in self.saved_styles:
-            QMessageBox.information(self, "名称已使用", "请使用不同的风格名称。")
+            QMessageBox.information(self, tr("名称已使用"), tr("请使用不同的风格名称。"))
             return
         record = record_style(self.analysis_image(), self.current_edits.tone)
         self.saved_styles[name] = self.feature_records[name] = record
@@ -1057,7 +1209,7 @@ class EditorWindow(QMainWindow):
         source_x, source_y = matrix[:, :2].T @ (point - matrix[:, 2])
         x, y = round(source_x), round(source_y)
         if not (0 <= x < w and 0 <= y < h):
-            self.set_status_text("请在照片区域内取样")
+            self.set_status_text(tr("请在照片区域内取样"))
             self.status_hint_timer.start()
             return
         r, g, b = image[max(0,y-2):y+3, max(0,x-2):x+3].mean(axis=(0,1)) / 255
@@ -1115,7 +1267,7 @@ class EditorWindow(QMainWindow):
             self.select_panel_text()
 
     def add_text_layer(self) -> None:
-        self.add_template_layer(replace(self.default_text, content="双击编辑文字"))
+        self.add_template_layer(replace(self.default_text, content=tr("双击编辑文字")))
         self.edit_annotation(self.active_text_index)
         self.canvas.inline_editor.selectAll()
 
@@ -1225,6 +1377,8 @@ class EditorWindow(QMainWindow):
         same_frame = task.original is self.original and composition == self.current_edits.composition_key()
         if same_frame and not error:
             self.edited_preview, histogram, before = output
+            if self.workspace.currentWidget() is self.theme_page:
+                self.theme_page.preview.set_image(self.edited_preview)
             self.edited_composition = composition
             self.edited_full_preview = task.full_preview
             self.split_before = before if self.split_compare.isChecked() else None
@@ -1233,10 +1387,7 @@ class EditorWindow(QMainWindow):
             self.tone.set_histogram(histogram)
             if not self.compare.comparing:
                 self.show_image()
-            if task.settings.beauty:
-                self.face_info.setText(f"检测到 {faces} 张人脸" if faces else "未检测到人脸")
-            else:
-                self.face_info.clear()
+            self.set_beauty_face_count(faces if task.settings.beauty else None)
             if task.settings.face_filter == self.current_edits.face_filter:
                 self.filters.set_face_count(faces if task.settings.uses_face_filter() else None)
         if revision != self.revision:
@@ -1248,9 +1399,14 @@ class EditorWindow(QMainWindow):
             self.preview_pending = False
             self.preview_error = error
             if error:
-                self.face_info.clear()
+                self.set_beauty_face_count(None)
                 self.filters.set_face_count(None)
             self.update_status()
+
+    def set_beauty_face_count(self, count):
+        self.beauty_face_count = count
+        self.face_info.setText("" if count is None else
+                               tr("检测到 {count} 张人脸", count=count) if count else tr("未检测到人脸"))
 
     def edited_preview_is_full_size(self) -> bool:
         height, width = self.original.shape[:2]
@@ -1271,7 +1427,7 @@ class EditorWindow(QMainWindow):
     def toggle_split_comparison(self, active: bool) -> None:
         self.picker.setEnabled(not active)
         self.repair_diameter.setEnabled(not active)
-        self.repair_help.setText("分割对比已开启。点击顶部「分割对比」退出后即可使用笔刷。" if active else REPAIR_HELP)
+        self.update_repair_help()
         if active:
             self.picker.setChecked(False)
             self.canvas.finish_inline()
@@ -1284,6 +1440,10 @@ class EditorWindow(QMainWindow):
             self.split_frames.clear()
         self.show_image()
         self.update_status()
+
+    def update_repair_help(self):
+        self.repair_help.setText(tr("分割对比已开启。点击顶部「分割对比」退出后即可使用笔刷。"
+                                    if self.split_compare.isChecked() else REPAIR_HELP))
 
     def show_image(self) -> None:
         compare = self.compare.comparing
@@ -1320,7 +1480,7 @@ class EditorWindow(QMainWindow):
         extensions = (".jpg", ".jpeg") if image_format == b"jpeg" else (".png",)
         file_type = "JPEG (*.jpg *.jpeg)" if image_format == b"jpeg" else "PNG (*.png)"
         suggestion = self.source_path.with_name(f"{self.source_path.stem}-edited{extensions[0]}")
-        picker = QFileDialog(self, "保存图片", str(suggestion.parent), file_type)
+        picker = QFileDialog(self, tr("保存图片"), str(suggestion.parent), file_type)
         picker.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
         picker.setDefaultSuffix(extensions[0][1:])
         picker.selectFile(suggestion.name)
@@ -1330,9 +1490,10 @@ class EditorWindow(QMainWindow):
                 break
             path = Path(filenames[0])
             if path.suffix.lower() not in extensions:
-                QMessageBox.warning(self, "文件扩展名不匹配", f"请选择 {' 或 '.join(extensions)} 文件名。")
+                QMessageBox.warning(self, tr("文件扩展名不匹配"),
+                                    tr("请选择 {extensions} 文件名。", extensions=tr(" 或 ").join(extensions)))
             elif path.resolve() == self.source_path.resolve():
-                QMessageBox.warning(self, "请选择其他文件名", "导出文件需与当前打开的原图使用不同路径。")
+                QMessageBox.warning(self, tr("请选择其他文件名"), tr("导出文件需与当前打开的原图使用不同路径。"))
             else:
                 self.export_to(str(path), data, edits=edits)
                 break
@@ -1342,23 +1503,23 @@ class EditorWindow(QMainWindow):
         if self.original is None:
             return
         dialog = QDialog(self)
-        dialog.setWindowTitle("复制编辑参数")
+        dialog.setWindowTitle(tr("复制编辑参数"))
         groups = ParameterGroups()
         buttons = QDialogButtonBox()
-        copy = buttons.addButton("复制", QDialogButtonBox.ButtonRole.AcceptRole)
-        buttons.addButton("取消", QDialogButtonBox.ButtonRole.RejectRole)
+        copy = buttons.addButton(tr("复制"), QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.addButton(tr("取消"), QDialogButtonBox.ButtonRole.RejectRole)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         groups.changed.connect(lambda: copy.setEnabled(groups.has_selection()))
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(16, 16, 16, 16)
-        layout.addWidget(QLabel("选择要复制的工具组"))
+        layout.addWidget(QLabel(tr("选择要复制的工具组")))
         layout.addWidget(groups)
         layout.addWidget(buttons)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.copied_parameters = groups.capture(self.settings())
             self.update_availability()
-            self.file_message = f"已复制参数 · {group_names(self.copied_parameters)}"
+            self.file_message = lambda: tr("已复制参数 · {groups}", groups=group_names(self.copied_parameters))
             self.file_message_timer.start()
             self.update_status()
         dialog.deleteLater()
@@ -1373,7 +1534,8 @@ class EditorWindow(QMainWindow):
 
     def open_batch_export(self) -> None:
         current = self.settings() if self.original is not None else None
-        styles = (*LOOKS.items(), *self.saved_styles.items())
+        styles = [(tr(name), features) for name, features in LOOKS.items()]
+        styles.extend(self.saved_styles.items())
         dialog = BatchExportDialog(self.pool, current, self.copied_parameters, styles, self.source_path, self)
         dialog.exec()
         dialog.deleteLater()
@@ -1390,7 +1552,8 @@ class EditorWindow(QMainWindow):
         self.export_queue[source] = self.settings()
         self.update_availability()
         action = "已更新队列中的参数" if updated else "已加入导出队列"
-        self.file_message = f"{action} · {len(self.export_queue)} 张待导出"
+        count = len(self.export_queue)
+        self.file_message = lambda: tr("{action} · {count} 张待导出", action=tr(action), count=count)
         self.file_message_timer.start()
         self.update_status()
 
@@ -1402,34 +1565,33 @@ class EditorWindow(QMainWindow):
             self.last_exported_edits = exported
         self.update_availability()
         remaining = len(self.export_queue)
-        if not remaining:
-            message = f"导出队列已完成 · 成功 {len(dialog.exported)} 张" if dialog.exported else "导出队列已清空"
-        else:
-            results = [f"待处理 {remaining} 张"]
-            if dialog.exported:
-                results.append(f"成功 {len(dialog.exported)}")
-            if dialog.failed:
-                results.append(f"失败 {len(dialog.failed)}")
-            message = " · ".join(results)
-        self.file_message = message
+        exported_count, failed_count = len(dialog.exported), len(dialog.failed)
+        self.file_message = partial(self.queue_summary, remaining, exported_count, failed_count)
         self.file_message_timer.start()
         self.update_status()
         dialog.deleteLater()
 
+    @staticmethod
+    def queue_summary(remaining, exported, failed):
+        if not remaining:
+            return tr("导出队列已完成 · 成功 {count} 张", count=exported) if exported else tr("导出队列已清空")
+        results = [tr("待处理 {count} 张", count=remaining)]
+        if exported:
+            results.append(tr("成功 {count}", count=exported))
+        if failed:
+            results.append(tr("失败 {count}", count=failed))
+        return " · ".join(results)
+
     def confirm_close_queue(self) -> bool:
         if not self.export_queue:
             return True
-        buttons = QMessageBox.StandardButton
-        prompt = QMessageBox(
-            QMessageBox.Icon.Question, "退出 ShowPicture",
-            f"导出队列还有 {len(self.export_queue)} 张图片，退出后队列将清空。是否退出？",
-            buttons.Discard | buttons.Cancel, self,
+        buttons = QDialogButtonBox.StandardButton
+        choice = self.confirm_choice(
+            tr("退出 ShowPicture"),
+            tr("导出队列还有 {count} 张图片，退出后队列将清空。是否退出？", count=len(self.export_queue)),
+            {buttons.Discard: tr("退出"), buttons.Cancel: tr("取消")},
+            default=buttons.Cancel,
         )
-        prompt.button(buttons.Discard).setText("退出")
-        prompt.button(buttons.Cancel).setText("取消")
-        prompt.setDefaultButton(buttons.Cancel)
-        choice = buttons(prompt.exec())
-        prompt.deleteLater()
         return choice == buttons.Discard
 
     def export_to(self, path: str, data=None, *, edits=None) -> None:
@@ -1448,34 +1610,35 @@ class EditorWindow(QMainWindow):
             self.last_exported_edits = task.settings
         self.update_availability()
         if error:
-            self.file_message = "导出失败"
-            QMessageBox.warning(self, "导出失败", error)
+            self.file_message = partial(tr, "导出失败")
+            QMessageBox.warning(self, tr("导出失败"), tr(error))
         else:
-            self.file_message = f"已导出 {path}"
+            self.file_message = partial(tr, "已导出 {file}", file=path)
             self.file_message_timer.start()
         self.update_status()
 
     def clear_file_message(self) -> None:
         self.file_message_timer.stop()
-        self.file_message = ""
+        self.file_message = None
         self.update_status()
 
     def update_status(self) -> None:
         busy = self.export_task is not None or self.preview_pending or self.cutout_task is not None
         if self.compare.comparing:
-            message = "正在查看完整原图"
+            message = tr("正在查看完整原图")
         elif self.export_task is not None:
-            message = "正在导出图片…"
+            message = tr("正在导出图片…")
         elif self.cutout_task is not None:
             message = self.cutout.activity_text
         elif self.preview_pending:
-            message = "正在更新预览…"
+            message = tr("正在更新预览…")
         elif self.preview_error:
-            message = f"预览失败：{self.preview_error}"
+            message = tr("预览失败：{error}", error=tr(self.preview_error))
         elif self.canvas.picking:
-            message = "点击图片中的中性灰区域取样"
+            message = tr("点击图片中的中性灰区域取样")
         else:
-            message = self.file_message or ("拖动分割线做同构图对比" if self.split_compare.isChecked() else "")
+            message = self.file_message() if self.file_message else (
+                tr("拖动分割线做同构图对比") if self.split_compare.isChecked() else "")
         self.status_hint_timer.stop()
         self.set_status_text(message, busy=busy)
 

@@ -3,11 +3,12 @@ from dataclasses import replace
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSettings, QSignalBlocker, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QHBoxLayout, QPushButton, QSizePolicy, QToolButton, QToolTip, QVBoxLayout, QWidget,
+    QButtonGroup, QHBoxLayout, QPushButton, QSizePolicy, QToolButton, QToolTip, QVBoxLayout, QWidget,
 )
 
+from editor.i18n import describe, tr
 from editor.theme import DARK
-from editor.widgets import DropdownBox, ResetButton, SliderRow, draw_chevron, panel_heading
+from editor.widgets import CheckBox, DropdownBox, ResetButton, SliderRow, draw_chevron, draw_color_picker, panel_heading
 from .adjustments import CURVE_X, NEUTRAL_HSL, ToneSettings
 
 
@@ -35,8 +36,12 @@ class ToneSectionToggle(QPushButton):
     def set_adjusted_count(self, count: int) -> None:
         if count != self.adjusted_count:
             self.adjusted_count = count
-            self.setAccessibleDescription(f"已调整 {count} 项" if count else "")
+            self.retranslate()
             self.update()
+
+    def retranslate(self):
+        count = self.adjusted_count
+        self.setAccessibleDescription(tr("已调整 {count} 项", count=count) if count else "")
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
@@ -59,7 +64,7 @@ class ToneSectionToggle(QPushButton):
             left = 36 + self.fontMetrics().horizontalAdvance(self.text())
             painter.drawText(QRectF(left, 0, self.width() - left, self.height()),
                              Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                             f"已调整 {self.adjusted_count} 项")
+                             tr("已调整 {count} 项", count=self.adjusted_count))
 
 
 class ToneSectionHeader(QWidget):
@@ -71,7 +76,7 @@ class ToneSectionHeader(QWidget):
         self.toggle = ToneSectionToggle(title)
         self.reset_button = QPushButton("重置本组")
         self.reset_button.setObjectName("toneGroupReset")
-        self.reset_button.setAccessibleName(f"重置{title}组")
+        describe(self.reset_button, "accessibleName", "重置{title}组", title=title)
         self.reset_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.reset_button.hide()
         layout = QHBoxLayout(self)
@@ -120,7 +125,7 @@ class ToneHistogram(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         frame = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        painter.setPen(QPen(QColor(self.colors["border"]), 1))
+        painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(self.colors["canvas"]))
         painter.drawRoundedRect(frame, 5, 5)
         plot = frame.adjusted(8, 8, -8, -8)
@@ -148,19 +153,13 @@ class WhiteBalancePicker(QToolButton):
         self.setCheckable(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setFixedSize(26, 24)
+        self.colors = DARK
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.translate(self.width() / 2, self.height() / 2)
-        painter.rotate(45)
-        painter.setPen(QPen(self.palette().buttonText().color(), 1.4, Qt.PenStyle.SolidLine,
-                            Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        painter.drawRoundedRect(QRectF(-2.5, -8, 5, 6.5), 1.5, 1.5)
-        painter.drawLine(QPointF(-3.5, -1.5), QPointF(3.5, -1.5))
-        tip = QPolygonF([QPointF(-2, -1.5), QPointF(-2, 4), QPointF(0, 7), QPointF(2, 4), QPointF(2, -1.5)])
-        painter.drawPolyline(tip)
+        color = self.colors["accent_text" if self.isChecked() else "text"] if self.isEnabled() else self.colors["disabled_text"]
+        draw_color_picker(painter, QRectF(self.rect()).center(), QColor(color))
 
 
 class HueSwatch(QToolButton):
@@ -180,10 +179,6 @@ class HueSwatch(QToolButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         center = QPointF(self.width() / 2, self.height() / 2)
-        if self.isChecked():
-            painter.setPen(QPen(self.palette().buttonText().color(), 1.4))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawEllipse(center, 10, 10)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(self.color)
         painter.drawEllipse(center, 7, 7)
@@ -227,8 +222,6 @@ class CurveEditor(QWidget):
         area = self.plot_rect()
         frame = area.adjusted(-9, -9, 9, 9)
         painter.fillRect(frame, QColor(self.colors["canvas"]))
-        painter.setPen(QPen(QColor(self.colors["grid"]), 1))
-        painter.drawRect(frame)
         painter.setPen(QPen(QColor(self.colors["grid"]), 1))
         for step in range(5):
             x = area.left() + step * area.width() / 4
@@ -274,7 +267,8 @@ class CurveEditor(QWidget):
 
     def show_coordinates(self, index: int) -> None:
         anchor = self.mapToGlobal(self.points()[index].toPoint())
-        QToolTip.showText(anchor, f"输入 {CURVE_X[index]} · 输出 {self.values[index]}", self)
+        QToolTip.showText(anchor, tr("输入 {input} · 输出 {output}",
+                                     input=CURVE_X[index], output=self.values[index]), self)
 
     def move_point(self, y: float) -> None:
         area = self.plot_rect()
@@ -319,7 +313,7 @@ class TonePanel(QWidget):
         self.add_control(color, "temperature", "色温", gradient=("#6197e8", "#e5b34b"), action=self.picker)
         self.add_control(color, "tint", "色调", gradient=("#55ad77", "#d675b1"))
         self.add_control(color, "saturation", "全局饱和度")
-        self.equalize = QCheckBox("亮度直方图均衡化")
+        self.equalize = CheckBox("亮度直方图均衡化")
         self.equalize.toggled.connect(self.changed)
         equalize_reset = ResetButton("亮度直方图均衡化")
         equalize_reset.clicked.connect(lambda: self.equalize.setChecked(False))

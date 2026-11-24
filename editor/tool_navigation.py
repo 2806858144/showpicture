@@ -1,8 +1,12 @@
 from PySide6.QtCore import QItemSelectionModel, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QAbstractItemView, QListWidget, QStyledItemDelegate, QStyleOptionViewItem
+from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem, QStyledItemDelegate, QStyleOptionViewItem
 
+from .i18n import tr
 from .theme import DARK
+
+
+COMPACT_NAVIGATION_WIDTH = 950
 
 
 def tool_icon(index: int, color: str, pixel_ratio: float) -> QIcon:
@@ -26,6 +30,9 @@ def tool_icon(index: int, color: str, pixel_ratio: float) -> QIcon:
         (((6, 3), (3, 3), (3, 6)), ((14, 3), (17, 3), (17, 6)),
          ((3, 14), (3, 17), (6, 17)), ((17, 14), (17, 17), (14, 17)),
          ((6, 14), (7, 11), (13, 11), (14, 14))),
+        (((8, 3), (12, 3), (13, 5), (15, 5), (17, 8), (16, 10), (17, 12),
+          (15, 15), (13, 15), (12, 17), (8, 17), (7, 15), (5, 15), (3, 12),
+          (4, 10), (3, 8), (5, 5), (7, 5), (8, 3)),),
     )
     for line in outlines[index]:
         path = QPainterPath()
@@ -41,11 +48,21 @@ def tool_icon(index: int, color: str, pixel_ratio: float) -> QIcon:
         painter.drawEllipse(8, 8, 4, 4)
     elif index == 7:
         painter.drawEllipse(8, 5, 4, 4)
+    elif index == 8:
+        painter.drawEllipse(8, 8, 4, 4)
     painter.end()
-    return QIcon(pixmap)
+    icon = QIcon(pixmap)
+    icon.addPixmap(pixmap, QIcon.Mode.Selected)
+    return icon
 
 
 class ToolNavigationDelegate(QStyledItemDelegate):
+    def sizeHint(self, option, index):
+        size = super().sizeHint(option, index)
+        if self.parent().compact:
+            size.setHeight(34)
+        return size
+
     def initStyleOption(self, option, index):
         super().initStyleOption(option, index)
         if self.parent().compact:
@@ -73,8 +90,24 @@ class ToolNavigation(QListWidget):
         self.setItemDelegate(ToolNavigationDelegate(self))
         self.itemClicked.connect(lambda item: self.tool_requested.emit(self.row(item)))
 
+    def add_tool(self, label):
+        item = QListWidgetItem(label)
+        item.setData(Qt.ItemDataRole.UserRole, label)
+        self.addItem(item)
+
+    def set_editing_available(self, available):
+        for row in range(self.count() - 1):
+            item = self.item(row)
+            flags = item.flags()
+            enabled = Qt.ItemFlag.ItemIsEnabled
+            item.setFlags(flags | enabled if available else flags & ~enabled)
+
     def refresh(self, colors):
         self.colors = colors
+        self.setAccessibleName(tr("编辑工具"))
+        for row in range(self.count()):
+            item = self.item(row)
+            item.setText(tr(item.data(Qt.ItemDataRole.UserRole)))
         self.update_items()
         self.update_width()
 
@@ -87,7 +120,8 @@ class ToolNavigation(QListWidget):
         self.style().polish(self)
         self.update_width()
         self.doItemsLayout()
-        self.scrollToItem(self.currentItem())
+        if self.currentItem() is not None:
+            self.scrollToItem(self.currentItem())
 
     def update_width(self):
         if self.count():
@@ -104,9 +138,9 @@ class ToolNavigation(QListWidget):
         for row in range(self.count()):
             item = self.item(row)
             active = row == self.active_row
-            color = self.colors["accent_label" if active else "muted"]
+            color = self.colors["text_selected_label" if active else "muted"]
             item.setIcon(tool_icon(row, color, self.devicePixelRatioF()))
-            item.setToolTip(f"{'收起' if active else '展开'}「{item.text()}」面板")
+            item.setToolTip(tr("收起「{name}」面板" if active else "展开「{name}」面板", name=item.text()))
 
     def keyPressEvent(self, event):
         row = self.currentRow()

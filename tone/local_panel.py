@@ -1,9 +1,10 @@
 from dataclasses import replace
 
 from PySide6.QtCore import QSignalBlocker, Signal
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-from editor.widgets import DropdownBox, SliderRow
+from editor.i18n import tr
+from editor.widgets import CheckBox, DropdownBox, SliderRow
 from .local import MASK_NAMES, LocalMask
 
 
@@ -40,8 +41,8 @@ class LocalTonePanel(QWidget):
         chooser.addWidget(self.delete)
         controls.addLayout(chooser)
         options = QHBoxLayout()
-        self.coverage = QCheckBox("显示覆盖范围")
-        self.inverted = QCheckBox("反选")
+        self.coverage = CheckBox("显示覆盖范围")
+        self.inverted = CheckBox("反选")
         self.inverted.setToolTip("反转蒙版内外的调色范围")
         options.addWidget(self.coverage)
         options.addWidget(self.inverted)
@@ -73,7 +74,7 @@ class LocalTonePanel(QWidget):
         with QSignalBlocker(self.selection):
             self.selection.clear()
             for position, mask in enumerate(masks, 1):
-                self.selection.addItem(f"{position} · {MASK_NAMES[mask.kind]}")
+                self.selection.addItem(f"{position} · {tr(MASK_NAMES[mask.kind])}")
             if masks:
                 self.selection.setCurrentIndex(max(0, min(index, len(masks) - 1)))
         self.sync_controls()
@@ -81,13 +82,8 @@ class LocalTonePanel(QWidget):
     def sync_controls(self):
         mask = self.active_mask()
         self.controls.setVisible(mask is not None)
-        if mask is None:
-            self.help.setText("添加蒙版后，在画布上调整位置和范围。")
-        else:
-            self.help.setText(
-                "拖动中心移动蒙版，拖动边缘调整大小。" if mask.kind == "radial" else
-                "拖动中心移动渐变，两端调整方向和范围。\n实心端效果最强。"
-            )
+        self.update_help(mask)
+        if mask is not None:
             with QSignalBlocker(self.inverted):
                 self.inverted.setChecked(mask.inverted)
             for field, row in self.sliders.items():
@@ -95,6 +91,21 @@ class LocalTonePanel(QWidget):
                     row.slider.setValue(getattr(mask, field))
                 row.update_value_display(row.slider.value())
         self.view_changed.emit()
+
+    def retranslate(self):
+        with QSignalBlocker(self.selection):
+            for index, mask in enumerate(self.masks):
+                self.selection.setItemText(index, f"{index + 1} · {tr(MASK_NAMES[mask.kind])}")
+        self.update_help(self.active_mask())
+
+    def update_help(self, mask):
+        if mask is None:
+            self.help.setText(tr("添加蒙版后，在画布上调整位置和范围。"))
+        else:
+            self.help.setText(tr(
+                "拖动中心移动蒙版，拖动边缘调整大小。" if mask.kind == "radial" else
+                "拖动中心移动渐变，两端调整方向和范围。\n实心端效果最强。"
+            ))
 
     def add_mask(self, kind):
         mask = LocalMask() if kind == "radial" else LocalMask(kind="linear", extent=(0.0, 0.25))
