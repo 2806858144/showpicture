@@ -29,6 +29,8 @@
   "琥珀": "Amber",
   "绿色": "Green",
   "编辑工具": "Editing tools",
+  "收起右侧栏": "Collapse right sidebar",
+  "展开右侧栏": "Expand right sidebar",
   "展开「{name}」面板": "Open {name}",
   "收起「{name}」面板": "Close {name}",
   "当前浅色，切换到深色": "Light mode. Switch to dark mode.",

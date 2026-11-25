@@ -1,12 +1,62 @@
-from PySide6.QtCore import QItemSelectionModel, QSize, Qt, Signal
+from PySide6.QtCore import QItemSelectionModel, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem, QStyledItemDelegate, QStyleOptionViewItem
+from PySide6.QtWidgets import (
+    QAbstractItemView, QListView, QListWidget, QListWidgetItem, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
+    QToolButton, QWidget,
+)
 
 from .i18n import tr
 from .theme import DARK
 
 
 COMPACT_NAVIGATION_WIDTH = 950
+COLLAPSED_NAVIGATION_WIDTH = 52
+NAVIGATION_ICON_INSET = COLLAPSED_NAVIGATION_WIDTH // 2
+
+
+class SidebarToggle(QToolButton):
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("sidebarToggle")
+        self.setCheckable(True)
+        self.setChecked(True)
+        self.setFixedSize(32, 32)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.colors = DARK
+
+    def update_hint(self):
+        hint = tr("收起右侧栏" if self.isChecked() else "展开右侧栏")
+        self.setToolTip(hint)
+        self.setAccessibleName(hint)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.translate(self.width() / 2, self.height() / 2)
+        ink = QColor(self.colors["muted" if self.isChecked() else "text"])
+        painter.setPen(QPen(ink, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawRoundedRect(QRectF(-8.5, -6.5, 17, 13), 2.5, 2.5)
+        if self.isChecked():
+            fill = QPainterPath()
+            fill.addRoundedRect(QRectF(-8.5, -6.5, 17, 13), 2.5, 2.5)
+            painter.setClipRect(QRectF(2.5, -7, 7, 14))
+            painter.fillPath(fill, ink)
+        else:
+            painter.drawLine(3, -6, 3, 6)
+
+
+class ToolPanelViewport(QWidget):
+    def __init__(self, panel):
+        super().__init__()
+        self.panel = panel
+        self.panel.setParent(self)
+        self.setFixedWidth(panel.width())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.panel.resize(self.panel.width(), event.size().height())
 
 
 def tool_icon(index: int, color: str, pixel_ratio: float) -> QIcon:
@@ -63,13 +113,40 @@ class ToolNavigationDelegate(QStyledItemDelegate):
             size.setHeight(34)
         return size
 
-    def initStyleOption(self, option, index):
-        super().initStyleOption(option, index)
-        if self.parent().compact:
-            option.text = ""
-            option.features &= ~QStyleOptionViewItem.ViewItemFeature.HasDisplay
-            option.decorationAlignment = Qt.AlignmentFlag.AlignCenter
-            option.decorationPosition = QStyleOptionViewItem.Position.Top
+    def icon_rect(self, row_rect):
+        navigation = self.parent()
+        viewport = navigation.viewport()
+        size = navigation.iconSize()
+        center_x = navigation.width() - viewport.x() - NAVIGATION_ICON_INSET
+        return QRect(center_x - size.width() // 2, row_rect.y() + (row_rect.height() - size.height()) // 2,
+                     size.width(), size.height())
+
+    def paint(self, painter, option, index):
+        navigation = self.parent()
+        item = QStyleOptionViewItem(option)
+        self.initStyleOption(item, index)
+        icon, label = QIcon(item.icon), item.text
+        item.icon, item.text = QIcon(), ""
+        navigation.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, item, painter, navigation)
+
+        selected = bool(item.state & QStyle.StateFlag.State_Selected)
+        enabled = bool(item.state & QStyle.StateFlag.State_Enabled)
+        mode = QIcon.Mode.Disabled if not enabled else QIcon.Mode.Selected if selected else QIcon.Mode.Normal
+        icon_rect = self.icon_rect(item.rect)
+        icon.paint(painter, icon_rect, Qt.AlignmentFlag.AlignCenter, mode)
+
+        opacity = navigation.label_opacity()
+        text_rect = item.rect.adjusted(8, 0, 0, 0)
+        text_rect.setRight(icon_rect.left() - 8)
+        if opacity and text_rect.width() >= item.fontMetrics.horizontalAdvance(label):
+            role = "disabled_text" if not enabled else "text_selected_label" if selected else "muted"
+            painter.save()
+            painter.setClipRect(text_rect)
+            painter.setOpacity(opacity)
+            painter.setPen(QColor(navigation.colors[role]))
+            painter.setFont(item.font)
+            painter.drawText(text_rect, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, label)
+            painter.restore()
 
 
 class ToolNavigation(QListWidget):
@@ -83,10 +160,14 @@ class ToolNavigation(QListWidget):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.setResizeMode(QListView.ResizeMode.Adjust)
         self.setSpacing(2)
         self.colors = DARK
         self.compact = False
+        self.expansion = 1.0
+        self.expanded_width = COLLAPSED_NAVIGATION_WIDTH
         self.active_row = -1
+        self.panel_open = False
         self.setItemDelegate(ToolNavigationDelegate(self))
         self.itemClicked.connect(lambda item: self.tool_requested.emit(self.row(item)))
 
@@ -124,13 +205,28 @@ class ToolNavigation(QListWidget):
             self.scrollToItem(self.currentItem())
 
     def update_width(self):
-        if self.count():
-            margins = self.contentsMargins()
-            self.setFixedWidth(self.sizeHintForColumn(0) + margins.left() + margins.right() + 2 * self.spacing())
+        margins = self.contentsMargins()
+        self.expanded_width = max(COLLAPSED_NAVIGATION_WIDTH, self.sizeHintForColumn(0) + margins.left()
+                                  + margins.right() + 2 * self.spacing())
+        self.set_expansion(self.expansion)
 
-    def set_active_tool(self, index, panel_open):
-        self.active_row = index if panel_open else -1
-        selection = QItemSelectionModel.SelectionFlag.ClearAndSelect if panel_open else QItemSelectionModel.SelectionFlag.Clear
+    def set_expansion(self, expansion):
+        self.expansion = expansion
+        width = COLLAPSED_NAVIGATION_WIDTH
+        if not self.compact:
+            width += round((self.expanded_width - width) * expansion)
+        if self.width() != width:
+            self.setFixedWidth(width)
+        self.viewport().update()
+
+    def label_opacity(self):
+        return 0.0 if self.compact else max(0.0, (self.expansion - 0.35) / 0.65) ** 2
+
+    def set_active_tool(self, index, panel_open, *, keep_selected=False):
+        self.panel_open = panel_open
+        selected = panel_open or keep_selected
+        self.active_row = index if selected else -1
+        selection = QItemSelectionModel.SelectionFlag.ClearAndSelect if selected else QItemSelectionModel.SelectionFlag.Clear
         self.setCurrentRow(index, selection)
         self.update_items()
 
@@ -140,7 +236,7 @@ class ToolNavigation(QListWidget):
             active = row == self.active_row
             color = self.colors["text_selected_label" if active else "muted"]
             item.setIcon(tool_icon(row, color, self.devicePixelRatioF()))
-            item.setToolTip(tr("收起「{name}」面板" if active else "展开「{name}」面板", name=item.text()))
+            item.setToolTip(tr("收起「{name}」面板" if active and self.panel_open else "展开「{name}」面板", name=item.text()))
 
     def keyPressEvent(self, event):
         row = self.currentRow()

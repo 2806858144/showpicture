@@ -6,11 +6,14 @@ from pathlib import Path
 import json
 import numpy as np
 
-from PySide6.QtCore import QEvent, QPropertyAnimation, QSettings, QSize, QThreadPool, QTimer, Qt
+from PySide6.QtCore import (
+    QEasingCurve, QEvent, QPropertyAnimation, QSettings, QSignalBlocker, QSize, QThreadPool, QTimer, Qt,
+    QVariantAnimation,
+)
 from PySide6.QtGui import QAction, QColor, QImage, QKeySequence, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractSpinBox, QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
-    QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu,
+    QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
     QMenuBar, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSizePolicy, QStackedWidget,
     QStyle, QTextEdit, QVBoxLayout, QWidget,
 )
@@ -32,6 +35,7 @@ from tone.local_panel import LocalTonePanel
 from tone.panel import TonePanel
 from tone.adjustments import auto_tone
 from tone.styles import LOOKS, ColorFeatures, fit_style, record_style
+from .animated_menu import AnimatedDropdownButton, AnimatedMenuBarMenu
 from .batch_dialog import BatchExportDialog
 from .confirmation_dialog import ConfirmationDialog
 from .parameter_groups import ParameterGroups, group_names
@@ -47,12 +51,15 @@ from .theme import (
 )
 from .theme_page import ThemePage
 from .theme_transition import ThemeButton, ThemeFade, motion_enabled
-from .tool_navigation import COMPACT_NAVIGATION_WIDTH, ToolNavigation, tool_icon
+from .tool_navigation import (
+    COMPACT_NAVIGATION_WIDTH, NAVIGATION_ICON_INSET, SidebarToggle, ToolNavigation, ToolPanelViewport, tool_icon,
+)
 from .widgets import (
-    CheckBox, CompareButton, DefaultSlider, DragScrollArea, DropdownBox, DropdownButton, ElidedLabel, GeometryButton,
+    CheckBox, CompareButton, DefaultSlider, DragScrollArea, DropdownBox, ElidedLabel, GeometryButton,
     OpenImageButton, SliderRow, panel_heading,
 )
 from .worker import CutoutTask, RenderTask, brightness_histogram
+from .workspace_routes import WorkspaceRoutes
 
 
 FINE_ROTATION_LIMIT = 45
@@ -123,7 +130,8 @@ class EditorWindow(QMainWindow):
         self.theme_page.accent_requested.connect(lambda accent: self.apply_theme(self.theme_mode, accent))
         self.theme_page.style_requested.connect(lambda style: self.apply_theme(self.theme_mode, color_style=style))
         self.theme_page.pure_black_requested.connect(lambda pure: self.apply_theme(self.theme_mode, pure_black=pure))
-        self.workspace.addWidget(self.theme_page)
+        self.workspace.set_theme_route(self.tools, self.theme_page)
+        self.workspace.currentChanged.connect(self.activate_workspace_page)
         QApplication.instance().installEventFilter(self)
         self.theme_fade = ThemeFade(self)
         self.theme_accent = normalize_accent(self.preferences.value("themeAccent", DEFAULT_ACCENT, type=str)) or DEFAULT_ACCENT
@@ -162,7 +170,7 @@ class EditorWindow(QMainWindow):
         menu_bar = QMenuBar(toolbar)
         menu_bar.setNativeMenuBar(False)
         menu_bar.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
-        file_menu = QMenu("文件", menu_bar)
+        file_menu = AnimatedMenuBarMenu("文件", menu_bar)
         menu_bar.addMenu(file_menu)
         self.open_action = file_menu.addAction("打开图片", self.open_image)
         self.open_action.setShortcut(QKeySequence.StandardKey.Open)
@@ -178,7 +186,7 @@ class EditorWindow(QMainWindow):
         self.enqueue_action = file_menu.addAction("加入导出队列", self.enqueue_current_image)
         self.enqueue_action.setShortcut(QKeySequence("Ctrl+Shift+E"))
         self.export_queue_action = file_menu.addAction("导出队列…", self.open_export_queue)
-        edit_menu = QMenu("编辑", menu_bar)
+        edit_menu = AnimatedMenuBarMenu("编辑", menu_bar)
         menu_bar.addMenu(edit_menu)
         self.undo_action = edit_menu.addAction("撤销", self.undo)
         self.undo_action.setShortcut(QKeySequence("Ctrl+Z"))
@@ -207,7 +215,7 @@ class EditorWindow(QMainWindow):
         self.bar_layout.addWidget(self.theme_button)
         layout.addWidget(toolbar)
 
-        self.workspace = QStackedWidget()
+        self.workspace = WorkspaceRoutes()
         self.body = QWidget()
         body_layout = QHBoxLayout(self.body)
         body_layout.setContentsMargins(0, 0, 0, 0)
@@ -240,9 +248,8 @@ class EditorWindow(QMainWindow):
         self.tone = TonePanel(self.preferences)
         self.auto_button = QPushButton("自动调色")
         self.auto_button.clicked.connect(self.apply_auto)
-        self.styles_button = DropdownButton("一键调色风格")
-        self.styles_menu = QMenu(self.styles_button)
-        self.styles_button.setMenu(self.styles_menu)
+        self.styles_button = AnimatedDropdownButton("一键调色风格")
+        self.styles_menu = self.styles_button.menu()
         self.saved_styles = {}
         try:
             records = json.loads(self.preferences.value("colorFeatures/v1", "{}", type=str))
@@ -258,7 +265,7 @@ class EditorWindow(QMainWindow):
         self.delete_style_action.triggered.connect(self.delete_style)
         self.delete_style_action.setEnabled(bool(self.saved_styles))
         edit_menu.addAction(self.delete_style_action)
-        self.styles_menu.aboutToShow.connect(self.build_style_menu)
+        self.styles_menu.preparing.connect(self.build_style_menu)
         self.picker = self.tone.picker
         self.picker.toggled.connect(self.toggle_picker)
         tone_tools = QHBoxLayout()
@@ -348,13 +355,27 @@ class EditorWindow(QMainWindow):
         self.text_required_notice.hide()
         self.text_required_timer = QTimer(self, singleShot=True, interval=1800)
         self.text_required_timer.timeout.connect(self.text_required_notice.hide)
-        body_layout.addWidget(self.tabs)
-        main = QHBoxLayout()
-        main.setContentsMargins(0, 0, 0, 0)
-        main.setSpacing(0)
-        main.addWidget(self.workspace, 1)
-        main.addWidget(self.tool_navigation)
+        self.tool_panel = ToolPanelViewport(self.tabs)
+        self.tool_panel_open = True
+        body_layout.addWidget(self.tool_panel)
+        content = QHBoxLayout()
+        content.setSpacing(0)
+        content.addWidget(self.workspace, 1)
+        content.addWidget(self.tool_navigation)
+        self.sidebar_toggle = SidebarToggle()
+        self.sidebar_toggle.toggled.connect(self.set_sidebar_expanded)
+        sidebar_header = QHBoxLayout()
+        sidebar_header.setContentsMargins(0, 8, NAVIGATION_ICON_INSET - self.sidebar_toggle.width() // 2, 0)
+        sidebar_header.addStretch()
+        sidebar_header.addWidget(self.sidebar_toggle, alignment=Qt.AlignmentFlag.AlignTop)
+        main = QGridLayout()
+        main.addLayout(content, 0, 0)
+        main.addLayout(sidebar_header, 0, 0)
         layout.addLayout(main, 1)
+        self.sidebar_animation = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=230)
+        self.sidebar_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.sidebar_animation.valueChanged.connect(self.update_sidebar_frame)
+        self.sidebar_animation.finished.connect(self.finish_sidebar_transition)
         self.status_bar = self.build_status_bar()
         layout.addWidget(self.status_bar)
 
@@ -500,31 +521,75 @@ class EditorWindow(QMainWindow):
                 self.set_tool_panel_visible(True)
                 return
         if index == self.tabs.currentIndex():
-            self.set_tool_panel_visible(self.tabs.isHidden())
+            self.set_tool_panel_visible(not self.tool_panel_open)
         else:
             self.tabs.setCurrentIndex(index)
 
-    def set_tool_panel_visible(self, visible: bool) -> None:
-        self.tabs.setVisible(visible)
+    def set_tool_panel_visible(self, visible: bool, *, animate=False) -> None:
+        self.tool_panel_open = visible
+        if visible or not animate:
+            self.tabs.setVisible(visible)
+        if not animate:
+            self.sidebar_panel_start = self.tabs.width() if visible else 0
+            self.tool_panel.setFixedWidth(self.sidebar_panel_start)
         if self.workspace.currentWidget() is self.body:
-            self.tool_navigation.set_active_tool(self.tabs.currentIndex(), visible)
+            self.update_editor_tool_selection()
         if visible and self.tabs.currentWidget() is self.repair_page:
             self.split_compare.setChecked(False)
         self.update_grid()
 
+    def update_editor_tool_selection(self):
+        self.tool_navigation.set_active_tool(
+            self.tabs.currentIndex(), self.tool_panel_open, keep_selected=not self.sidebar_toggle.isChecked(),
+        )
+
+    def set_sidebar_expanded(self, expanded: bool) -> None:
+        self.sidebar_toggle.update_hint()
+        if not expanded and self.tabs.isAncestorOf(QApplication.focusWidget()):
+            self.sidebar_toggle.setFocus()
+        self.sidebar_animation.stop()
+        self.sidebar_rail_start = self.tool_navigation.expansion
+        self.sidebar_panel_start = self.tool_panel.width()
+        animate = self.isVisible() and motion_enabled(self)
+        self.tool_panel.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, animate)
+        self.set_tool_panel_visible(expanded, animate=animate)
+        if animate:
+            with QSignalBlocker(self.sidebar_animation):
+                self.sidebar_animation.setCurrentTime(0)
+            self.sidebar_animation.start()
+        else:
+            self.update_sidebar_frame(1.0)
+            self.finish_sidebar_transition()
+
+    def update_sidebar_frame(self, progress):
+        rail_target = int(self.sidebar_toggle.isChecked())
+        panel_target = self.tabs.width() if self.tool_panel_open else 0
+        self.tool_navigation.set_expansion(self.sidebar_rail_start + (rail_target - self.sidebar_rail_start) * progress)
+        self.tool_panel.setFixedWidth(round(self.sidebar_panel_start + (panel_target - self.sidebar_panel_start) * progress))
+
+    def finish_sidebar_transition(self):
+        self.tabs.setVisible(self.tool_panel_open)
+        self.tool_panel.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+
     def show_settings_page(self, page):
         self.theme_fade.clear()
-        self.workspace.setCurrentWidget(page)
-        self.status_bar.hide()
-        self.tool_navigation.set_active_tool(self.tools_index, True)
-        page.header.back.setFocus(Qt.FocusReason.OtherFocusReason)
+        self.workspace.navigate(page)
 
     def return_to_editor(self):
         self.theme_fade.clear()
-        self.workspace.setCurrentWidget(self.body)
-        self.status_bar.show()
-        self.tool_navigation.set_active_tool(self.tabs.currentIndex(), not self.tabs.isHidden())
-        self.tool_navigation.setFocus(Qt.FocusReason.OtherFocusReason)
+        self.workspace.navigate(self.body)
+
+    def activate_workspace_page(self):
+        page = self.workspace.currentWidget()
+        editing = page is self.body
+        self.status_bar.setVisible(editing)
+        if editing:
+            self.update_editor_tool_selection()
+            target = self.tool_navigation if self.sidebar_toggle.isChecked() else self.sidebar_toggle
+            target.setFocus(Qt.FocusReason.OtherFocusReason)
+        else:
+            self.tool_navigation.set_active_tool(self.tools_index, True)
+            page.header.back.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def open_theme_settings(self):
         self.theme_page.preview.set_image(self.edited_preview)
@@ -537,6 +602,7 @@ class EditorWindow(QMainWindow):
         if persist:
             self.preferences.setValue("language", self.language)
         self.tool_navigation.refresh(self.colors)
+        self.sidebar_toggle.update_hint()
         self.update_theme_controls()
         self.open_button.setToolTip(tr("打开图片（{shortcut}）", shortcut=self.open_shortcut))
         self.canvas.placeholder = tr("拖入一张图片，或按 {shortcut} 打开", shortcut=self.open_shortcut)
@@ -666,6 +732,9 @@ class EditorWindow(QMainWindow):
         self.crop_button.setIcon(tool_icon(0, self.colors["text"], self.crop_button.devicePixelRatioF()))
         self.text.set_theme(self.colors, light=name == "light")
         self.tool_navigation.refresh(self.colors)
+        self.sidebar_toggle.colors = self.colors
+        self.sidebar_toggle.update_hint()
+        self.sidebar_toggle.update()
         self.update_theme_controls()
         self.canvas.set_theme_colors(self.colors)
         for widget in (self.tone.curve, self.tone.histogram, *self.sliders):
@@ -1064,7 +1133,7 @@ class EditorWindow(QMainWindow):
         )
 
     def update_grid(self):
-        panel_open = not self.tabs.isHidden()
+        panel_open = self.tool_panel_open
         self.canvas.grid = panel_open and self.grid.isChecked() and self.tabs.currentIndex() == 0
         if not panel_open or self.tabs.currentIndex() != 1:
             self.picker.setChecked(False)
@@ -1076,12 +1145,12 @@ class EditorWindow(QMainWindow):
         self.canvas.update()
 
     def sync_local_mask(self):
-        active = not self.tabs.isHidden() and self.tabs.currentWidget() is self.local_tone_page
+        active = self.tool_panel_open and self.tabs.currentWidget() is self.local_tone_page
         mask = self.local_tone.active_mask() if active else None
         self.canvas.set_local_mask(mask, self.local_tone.coverage.isChecked())
 
     def sync_repair_tool(self):
-        active = (self.original is not None and not self.tabs.isHidden() and self.tabs.currentWidget() is self.repair_page
+        active = (self.original is not None and self.tool_panel_open and self.tabs.currentWidget() is self.repair_page
                   and not self.compare.comparing and not self.split_compare.isChecked())
         size = QSize()
         projection = None
@@ -1309,7 +1378,7 @@ class EditorWindow(QMainWindow):
             return
         self.split_compare.setChecked(False)
         self.tabs.setCurrentWidget(self.overlay_scroll)
-        if self.tabs.isHidden():
+        if not self.tool_panel_open:
             self.set_tool_panel_visible(True)
         if self.text.text_tabs.currentIndex() == 0:
             self.text.text_tabs.setCurrentIndex(2)

@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QStyleOptionSpinBox, QStyleOptionViewItem, QStylePainter, QTabBar, QToolButton, QVBoxLayout, QWidget,
 )
 
+from .dropdown_motion import NativeDropdownMotion, without_native_effect
 from .i18n import describe
 from .theme import DARK
 
@@ -114,13 +115,46 @@ def draw_color_picker(painter: QPainter, center: QPointF, color: QColor) -> None
     painter.restore()
 
 
-def draw_dropdown_chevron(painter, option) -> None:
+def draw_dropdown_chevron(painter, option, *, rotation=0.0) -> None:
     rect = QRectF(option.rect)
     center = QPointF(rect.right() - 14, rect.center().y())
-    draw_chevron(painter, center, option.palette.color(QPalette.ColorRole.ButtonText))
+    painter.save()
+    painter.translate(center)
+    painter.rotate(rotation)
+    draw_chevron(painter, QPointF(), option.palette.color(QPalette.ColorRole.ButtonText))
+    painter.restore()
 
 
 class DropdownBox(QComboBox):
+    def __init__(self):
+        super().__init__()
+        self.popup_motion = None
+        self.menu_expansion = 0.0
+
+    def showPopup(self):
+        if not self.count():
+            return
+        popup = self.view().window()
+        if popup.isVisible():
+            return
+        if self.popup_motion is None:
+            self.popup_motion = NativeDropdownMotion(self, popup, self.set_menu_expansion)
+        self.popup_motion.prepare()
+        with without_native_effect(Qt.UIEffect.UI_AnimateCombo):
+            super().showPopup()
+        if popup.isVisible():
+            self.popup_motion.start_open()
+
+    def hidePopup(self):
+        if self.popup_motion is not None:
+            self.popup_motion.prepare_close()
+        super().hidePopup()
+
+    def set_menu_expansion(self, value):
+        if value != self.menu_expansion:
+            self.menu_expansion = value
+            self.update()
+
     def paintEvent(self, event) -> None:
         option = QStyleOptionComboBox()
         self.initStyleOption(option)
@@ -128,13 +162,19 @@ class DropdownBox(QComboBox):
         painter = QStylePainter(self)
         painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
         painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
-        draw_dropdown_chevron(painter, option)
+        draw_dropdown_chevron(painter, option, rotation=180 * self.menu_expansion)
 
 
 class DropdownButton(QPushButton):
     def __init__(self, text: str):
         super().__init__(text)
         self.setObjectName("dropdownButton")
+        self.menu_expansion = 0.0
+
+    def set_menu_expansion(self, value):
+        if value != self.menu_expansion:
+            self.menu_expansion = value
+            self.update()
 
     def paintEvent(self, event) -> None:
         option = QStyleOptionButton()
@@ -142,7 +182,7 @@ class DropdownButton(QPushButton):
         option.features &= ~QStyleOptionButton.ButtonFeature.HasMenu
         painter = QStylePainter(self)
         painter.drawControl(QStyle.ControlElement.CE_PushButton, option)
-        draw_dropdown_chevron(painter, option)
+        draw_dropdown_chevron(painter, option, rotation=180 * self.menu_expansion)
 
 
 class StepSpinBox(QSpinBox):

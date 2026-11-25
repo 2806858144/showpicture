@@ -517,10 +517,24 @@ QListWidget#toolNavigation {
     background: $navigation;
     border: 0;
     outline: 0;
-    padding: 14px 16px 16px;
+    padding: 44px 6px 16px;
 }
 QListWidget#toolNavigation[compact="true"] {
-    padding: 8px 6px;
+    padding: 42px 6px 8px;
+}
+QToolButton#sidebarToggle {
+    background: transparent;
+    border: none;
+    border-radius: 5px;
+}
+QToolButton#sidebarToggle:!checked {
+    background: $navigation;
+}
+QToolButton#sidebarToggle:hover, QToolButton#sidebarToggle:focus {
+    background: $hover;
+}
+QToolButton#sidebarToggle:pressed {
+    background: $pressed;
 }
 QListWidget#toolNavigation::item {
     color: $muted;
