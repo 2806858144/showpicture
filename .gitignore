@@ -6,3 +6,4 @@ dist/
 *.dist/
 /vertify/
 /audit_showpicture.py
+/UX-AUDIT.md
