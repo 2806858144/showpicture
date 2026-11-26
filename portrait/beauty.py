@@ -4,6 +4,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+from PySide6.QtCore import QThread
 
 from filters.presets import FACE_PRESETS, FilterSettings
 from geometry.operations import resize_for_preview
@@ -13,6 +14,7 @@ from tone.adjustments import apply_tone
 MODEL = Path(__file__).with_name("face_detection_yunet_2023mar.onnx")
 DETECTION_SIZE = 800
 DETECTION_MAX_EDGE = 2400
+_DETECTOR_PROPERTY = "_showpicture_yunet"
 
 
 def scale_faces(faces: np.ndarray, x_scale: float, y_scale: float) -> np.ndarray:
@@ -26,6 +28,18 @@ def scale_faces(faces: np.ndarray, x_scale: float, y_scale: float) -> np.ndarray
 def _model_bytes() -> bytes:
     # OpenCV does not need to interpret a Windows path with CJK characters.
     return MODEL.read_bytes()
+
+
+def _thread_detector():
+    # Qt-owned worker threads can enter Python with a new thread state for each runnable.
+    thread = QThread.currentThread()
+    detector = thread.property(_DETECTOR_PROPERTY)
+    if detector is None:
+        detector = cv2.FaceDetectorYN.create(
+            "onnx", _model_bytes(), b"", (DETECTION_SIZE, DETECTION_SIZE), 0.78, 0.3, 100
+        )
+        thread.setProperty(_DETECTOR_PROPERTY, detector)
+    return detector
 
 
 def _detect_sample(detector, image: np.ndarray) -> np.ndarray:
@@ -48,9 +62,7 @@ def _tile_starts(length: int) -> tuple[int, ...]:
 def detect_faces(image: np.ndarray) -> np.ndarray:
     frame = resize_for_preview(image, DETECTION_MAX_EDGE)
     height, width = frame.shape[:2]
-    detector = cv2.FaceDetectorYN.create(
-        "onnx", _model_bytes(), b"", (DETECTION_SIZE, DETECTION_SIZE), 0.78, 0.3, 100
-    )
+    detector = _thread_detector()
     overview = resize_for_preview(frame, DETECTION_SIZE)
     faces = scale_faces(_detect_sample(detector, overview), width / overview.shape[1], height / overview.shape[0])
     if max(height, width) > DETECTION_SIZE:

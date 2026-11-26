@@ -58,7 +58,6 @@ QLabel#panelHeading {
 }
 QPlainTextEdit#canvasTextInput, QPlainTextEdit#canvasTextInput QWidget#qt_scrollarea_viewport {
     background: transparent;
-    color: #ffffff;
     border: 0;
     padding: 0;
 }

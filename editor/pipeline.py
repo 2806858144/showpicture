@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from threading import Lock
 
 import cv2
@@ -16,8 +16,9 @@ from geometry.operations import (
 )
 from overlay.annotations import TextSettings, add_overlays
 from portrait.beauty import DETECTION_MAX_EDGE, beautify_faces, detect_faces, scale_faces
-from tone.adjustments import ToneSettings, apply_tone
+from tone.adjustments import MIN_ANALYSIS_ALPHA, ToneSettings, apply_tone
 from tone.local import LocalMask, apply_local_tone
+from tone.styles import fit_style
 from .preview_cache import PreviewCache
 
 
@@ -50,6 +51,9 @@ class EditSettings:
 
     def composition_key(self) -> tuple:
         return self.rotation, self.crop, self.geometry, self.rotation_angle, self.crop_rotation_corners
+
+    def color_analysis_key(self) -> tuple:
+        return self.composition_key(), self.cutout.matte_png, self.repair_strokes
 
 
 class FaceAnalysis:
@@ -115,9 +119,59 @@ def _compose_image(
     return correct_geometry(image, edits.geometry), scale
 
 
-def color_analysis_image(original: np.ndarray, edits: EditSettings) -> np.ndarray:
-    image, _ = _compose_image(original, edits, preview=True, max_preview_edge=800)
-    return rgb_on_white(image)
+def color_analysis_image(original: np.ndarray, edits: EditSettings, *, source_cache=None) -> np.ndarray:
+    # Analyze source colors before fine rotation adds padding. The picker projects back to this frame.
+    source = source_cache.prepare(edits) if source_cache is not None else _repair_source(original, edits)
+    return _compose_image(source, edits, preview=True, max_preview_edge=800)[0]
+
+
+class ColorAnalysis:
+    """Latest analysis frame for one open photo, used by a single worker at a time."""
+
+    def __init__(self, original, source_cache=None):
+        self.original = original
+        self.source_cache = source_cache
+        self._key = self._image = None
+        self._legacy_key = self._legacy_image = None
+
+    def image(self, edits):
+        key = edits.color_analysis_key()
+        if key != self._key:
+            self._image = color_analysis_image(self.original, edits, source_cache=self.source_cache)
+            self._key = key
+        return self._image
+
+    def legacy_image(self, edits):
+        key = edits.rotation, edits.crop, edits.geometry
+        if key != self._legacy_key:
+            frame, _ = _compose_image(self.original, edits, preview=True, max_preview_edge=800)
+            self._legacy_image = rgb_on_white(frame)
+            self._legacy_key = key
+        return self._legacy_image
+
+    def fit(self, edits, style):
+        return fit_style(self.image(edits), style, legacy_image=lambda: self.legacy_image(edits))
+
+
+def white_balance_at(image: np.ndarray, edits: EditSettings, u: float, v: float) -> ToneSettings | None:
+    h, w = image.shape[:2]
+    matrix, (out_w, out_h) = rotation_matrix(w, h, edits.rotation_angle, crop_corners=edits.crop_rotation_corners)
+    point = np.array([u * out_w - 0.5, v * out_h - 0.5])
+    source_x, source_y = matrix[:, :2].T @ (point - matrix[:, 2])
+    x, y = round(source_x), round(source_y)
+    if not (0 <= x < w and 0 <= y < h):
+        return None
+    sample = image[max(0, y - 2):y + 3, max(0, x - 2):x + 3]
+    colors = sample[..., :3]
+    if sample.shape[2] == 4:
+        if image[y, x, 3] <= MIN_ANALYSIS_ALPHA:
+            return None
+        colors = colors[sample[..., 3] > MIN_ANALYSIS_ALPHA]
+    r, g, b = colors.reshape(-1, 3).mean(axis=0) / 255
+    tone = edits.tone
+    gain = 2 ** (tone.exposure / 50 + tone.contrast / 75)
+    return replace(tone, temperature=int(np.clip(round((b - r) * 200 * gain), -100, 100)),
+                   tint=int(np.clip(round((g - (r + b) / 2) * 250 * gain), -100, 100)))
 
 
 def render_composition(original: np.ndarray, edits: EditSettings, *, preview: bool) -> np.ndarray:
@@ -129,21 +183,47 @@ def _rgb(image):
     return image[..., :3] if image.shape[2] == 4 else image
 
 
-def _extend_colors(image, rgb):
+def _color_labels(image):
     if image.shape[2] != 4:
-        return rgb
+        return None
     missing = image[..., 3] == 0
     if not missing.any() or missing.all():
-        return rgb
+        return None
     # Spatial filters need nearby colors even outside the visible silhouette.
     distances, labels = cv2.distanceTransformWithLabels(
         missing.astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_5, labelType=cv2.DIST_LABEL_PIXEL,
     )
     del distances
-    visible = ~missing
-    palette = np.zeros((int(labels.max()) + 1, 3), dtype=np.uint8)
-    palette[labels[visible]] = rgb[visible]
+    return labels, ~missing
+
+
+def _color_sources(image):
+    mapping = _color_labels(image)
+    if mapping is None:
+        return None
+    labels, visible = mapping
+    palette = np.zeros((int(labels.max()) + 1, 2), dtype=np.int16)
+    indices = labels[visible]
+    y, x = np.nonzero(visible)
+    palette[indices, 0] = x
+    palette[indices, 1] = y
     return palette[labels]
+
+
+def _extend_colors(image, rgb, cache=None, key=None, *, rotated=False):
+    if image.shape[2] == 3:
+        return rgb
+    height, width = image.shape[:2]
+    if cache is None or max(height, width) >= 32767 or height * width * 4 > cache.color_source_limit(rotated):
+        mapping = _color_labels(image)
+        if mapping is None:
+            return rgb
+        labels, visible = mapping
+        palette = np.zeros((int(labels.max()) + 1, 3), dtype=np.uint8)
+        palette[labels[visible]] = rgb[visible]
+        return palette[labels]
+    sources = cache.color_sources(key, rotated=rotated, build=lambda: _color_sources(image))
+    return rgb if sources is None else cv2.remap(image, sources, None, cv2.INTER_NEAREST)[..., :3]
 
 
 def _merge_rgb(image, rgb, adjusted):
@@ -163,6 +243,44 @@ def _apply_rgb(image, transform, *args, extend=False):
     return _merge_rgb(image, rgb, transform(source, *args))
 
 
+def _repair_source(original, edits):
+    foreground = apply_matte(original, edits.cutout.matte_png)
+    return _apply_rgb(foreground, repair_spots, edits.repair_strokes, extend=bool(edits.repair_strokes))
+
+
+class SourcePreparation:
+    """Keep one source-sized result for incremental repair across preview sizes."""
+
+    BYTE_LIMIT = 96 * 1024 ** 2
+
+    def __init__(self, original):
+        self.original = original
+        self._lock = Lock()
+        self._matte = None
+        self._strokes = ()
+        self._image = None
+
+    def prepare(self, edits):
+        matte, strokes = edits.cutout.matte_png, edits.repair_strokes
+        if not matte and not strokes:
+            return self.original
+        with self._lock:
+            image = self._image
+            count = len(self._strokes)
+            if image is not None and self._matte == matte and strokes[:count] == self._strokes:
+                if len(strokes) == count:
+                    return image
+                # When the cached frame only has a matte, extend its edges on the first stroke.
+                repaired = _apply_rgb(image, repair_spots, strokes[count:], extend=not count)
+            else:
+                self._image = None
+                repaired = _repair_source(self.original, edits)
+            if repaired.nbytes <= self.BYTE_LIMIT:
+                repaired.setflags(write=False)
+                self._matte, self._strokes, self._image = matte, strokes, repaired
+            return repaired
+
+
 def _prepare_image(
     original: np.ndarray, edits: EditSettings, preview: bool, cache: PreviewCache | None,
 ) -> tuple[np.ndarray, float]:
@@ -178,8 +296,12 @@ def _prepare_image(
         return dehazed, scale
     if denoised is None:
         if composed is None:
-            foreground = apply_matte(original, edits.cutout.matte_png)
-            repaired = _apply_rgb(foreground, repair_spots, edits.repair_strokes, extend=bool(edits.repair_strokes))
+            if cache is None:
+                repaired = _repair_source(original, edits)
+            else:
+                if cache.source_cache is None:
+                    cache.source_cache = SourcePreparation(original)
+                repaired = cache.source_cache.prepare(edits)
             composed, scale = _compose_image(repaired, edits, preview)
         denoised = _apply_rgb(composed, reduce_noise, edits.denoise, scale, extend=bool(edits.denoise))
     dehazed = _apply_rgb(denoised, remove_haze, edits.dehaze, extend=bool(edits.dehaze and not edits.denoise))
@@ -194,7 +316,8 @@ def render_image(
 ) -> tuple[np.ndarray, int]:
     image, scale = _prepare_image(original, edits, preview, preview_cache)
     rgb = _rgb(image)
-    colors = _extend_colors(image, rgb) if edits.smooth or edits.sharpen else rgb
+    alpha_key = edits.rotation, edits.crop, edits.geometry, edits.cutout.matte_png
+    colors = _extend_colors(image, rgb, preview_cache, alpha_key) if edits.smooth or edits.sharpen else rgb
     colors = apply_tone(colors, edits.tone)
     colors = apply_image_filter(colors, edits.image_filter)
     colors = apply_detail(colors, edits.smooth, edits.sharpen, scale)
@@ -209,7 +332,9 @@ def render_image(
         height, width = image.shape[:2]
         faces = face_analysis.for_frame(edits, width, height)
         if len(faces):
-            colors = _extend_colors(image, rgb)
+            rotated = edits.rotation_angle % 360 != 0
+            key = (alpha_key, edits.rotation_angle, edits.crop_rotation_corners) if rotated else alpha_key
+            colors = _extend_colors(image, rgb, preview_cache, key, rotated=rotated)
         colors, face_count = beautify_faces(colors, edits.beauty, faces, face_filter=edits.face_filter)
     if edits.local_masks:
         height, width = original.shape[:2]

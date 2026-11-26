@@ -19,6 +19,27 @@ class CutoutSignals(QObject):
     finished = Signal(str, str)
 
 
+class ColorAnalysisSignals(QObject):
+    finished = Signal(object, str)
+
+
+class ColorAnalysisTask(QRunnable):
+    def __init__(self, analysis, settings, operation):
+        super().__init__()
+        self.analysis = analysis
+        self.settings = settings
+        self.operation = operation
+        self.signals = ColorAnalysisSignals()
+
+    def run(self):
+        try:
+            result = self.operation(self.analysis, self.settings)
+        except Exception as error:
+            self.signals.finished.emit(None, str(error) or type(error).__name__)
+        else:
+            self.signals.finished.emit(result, "")
+
+
 class CutoutTask(QRunnable):
     def __init__(self, original):
         super().__init__()

@@ -13,14 +13,30 @@ class PreviewCache:
     The editor runs one preview task at a time. Export tasks do not use this cache.
     """
 
-    def __init__(self, original: np.ndarray, *, preview: bool):
+    def __init__(self, original: np.ndarray, *, preview: bool, source_cache=None):
         self.original = original
         self.preview = preview
+        self.source_cache = source_cache
         self.byte_limit = (16 if preview else 112) * 1024 ** 2
         self._source_buffer = _buffer_owner(original)
         self._key = None
         self._images = (None, None, None)
         self._scale = 1.0
+        self._color_sources = [(None, None), (None, None)]
+
+    def color_source_limit(self, rotated):
+        # A fine rotation can enlarge the frame even at the same preview resolution.
+        return self.byte_limit * 3 // 4 if rotated else self.byte_limit // 2
+
+    def color_sources(self, key, *, rotated, build):
+        slot = int(rotated)
+        cached_key, sources = self._color_sources[slot]
+        if cached_key == key:
+            return sources
+        self._color_sources[slot] = (None, None)
+        sources = build()
+        self._color_sources[slot] = (key, sources)
+        return sources
 
     def reuse(self, key):
         # Drop invalid results before re-rendering so they do not occupy working memory.

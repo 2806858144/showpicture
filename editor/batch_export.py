@@ -6,9 +6,8 @@ from threading import Event
 from PySide6.QtCore import QObject, QRunnable, QSize, Signal
 
 from fileio.images import encode_image, load_image, save_new_encoded, scale_image, to_qimage
-from tone.styles import fit_style
 from .i18n import tr
-from .pipeline import EditSettings, color_analysis_image, render_image
+from .pipeline import ColorAnalysis, EditSettings, render_image
 
 
 @dataclass(frozen=True)
@@ -115,7 +114,7 @@ class BatchExportTask(QRunnable):
         original = load_image(str(entry.source))
         edits = entry.edits
         if self.style is not None:
-            tone = fit_style(color_analysis_image(original, edits), self.style)
+            tone = ColorAnalysis(original).fit(edits, self.style)
             edits = replace(edits, tone=tone)
         rendered, _ = render_image(original, edits, preview=False)
         height, width = rendered.shape[:2]

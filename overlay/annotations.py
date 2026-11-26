@@ -9,6 +9,12 @@ from fileio.images import to_array, to_qimage
 TEXT_MAX_SIZE = 50
 
 
+def annotation_coordinates(space: QPointF, point: QPointF) -> tuple[float, float]:
+    u = max(0, min(1, point.x() / space.x())) if space.x() else 0
+    v = max(0, min(1, point.y() / space.y())) if space.y() else 0
+    return u, v
+
+
 @dataclass(frozen=True)
 class TextStyle:
     family: str = ""

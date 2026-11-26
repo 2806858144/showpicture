@@ -5,7 +5,7 @@ from PySide6.QtGui import QColor, QFontMetricsF, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QHBoxLayout, QPlainTextEdit, QToolButton, QWidget
 
 from detail.repair_brush import RepairBrush
-from overlay.annotations import TEXT_MAX_SIZE, annotation_layout, paint_annotation
+from overlay.annotations import TEXT_MAX_SIZE, annotation_coordinates, annotation_layout, paint_annotation
 from tone.local_canvas import LocalMaskOverlay
 
 from .i18n import tr
@@ -35,12 +35,18 @@ class PreviewCanvas(ImageCanvas):
     MIN_ZOOM = 0.02
     MAX_ZOOM = 16.0
     ZOOM_STEP = 1.25
+    ADJUSTMENT_KEYS = {
+        Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0),
+        Qt.Key.Key_Up: (0, -1), Qt.Key.Key_Down: (0, 1),
+    }
+    ANNOTATION_HELP = "拖动文字移动，拖动角点调整字号。方向键微调，按住 Shift 加大步长，Delete 删除。滚轮缩放。"
 
     resolution_changed = Signal()
     zoom_changed = Signal()
     sampled = Signal(float, float)
     annotation_drag_started = Signal()
     annotation_moved = Signal(int, float, float)
+    annotation_nudged = Signal(int, float, float)
     annotation_drag_finished = Signal()
     annotation_edit_requested = Signal(int)
     annotation_resized = Signal(int, int, float, float)
@@ -111,7 +117,7 @@ class PreviewCanvas(ImageCanvas):
         self.text_actions.adjustSize()
         self.text_actions.hide()
         self.setMouseTracking(True)
-        self.setToolTip("拖动内容调整位置，拖动选框角点调整字号。滚轮缩放画布。")
+        self.setToolTip(self.ANNOTATION_HELP)
 
     def set_theme_colors(self, colors):
         self.colors = colors
@@ -166,8 +172,7 @@ class PreviewCanvas(ImageCanvas):
             self.end_split_drag()
 
     def retranslate(self):
-        self.setToolTip(tr("拖动分割线对比。滚轮缩放，拖动图片平移。" if self.split_mode else
-                           "拖动内容调整位置，拖动选框角点调整字号。滚轮缩放画布。"))
+        self.setToolTip(tr("拖动分割线对比。滚轮缩放，拖动图片平移。" if self.split_mode else self.ANNOTATION_HELP))
 
     def split_x(self, visible):
         return visible.left() + visible.width() * self.split_position
@@ -238,17 +243,34 @@ class PreviewCanvas(ImageCanvas):
         sx = area.width() / self.source_size.width()
         sy = area.height() / self.source_size.height()
         font.setPixelSize(max(1, round(font.pixelSize() * sy)))
-        document = self.inline_editor.document()
+        editor = self.inline_editor
+        color = QColor(settings.color).name()
+        stylesheet = f"QPlainTextEdit {{ color: {color}; }}"
+        if editor.styleSheet() != stylesheet:
+            editor.setStyleSheet(stylesheet)
+        document = editor.document()
         if document.defaultFont() != font:
             document.setDefaultFont(font)
+        alignment, anchor = {
+            "left": (Qt.AlignmentFlag.AlignLeft, 0),
+            "center": (Qt.AlignmentFlag.AlignHCenter, 0.5),
+            "right": (Qt.AlignmentFlag.AlignRight, 1),
+        }[settings.style.alignment]
+        option = document.defaultTextOption()
+        if option.alignment() != alignment:
+            option.setAlignment(alignment)
+            document.setDefaultTextOption(option)
         metrics = QFontMetricsF(font)
+        text_width = max(metrics.horizontalAdvance(line) for _, line in lines)
+        width = min(visible.width(), max(16, text_width + 8))
         x0 = area.left() + min(point.x() for point, _ in lines) * sx
+        # Keep the text in place when adding room for typing and the caret.
+        x0 -= max(0, width - text_width) * anchor
         y0 = area.top() + lines[0][0].y() * sy - metrics.ascent()
-        width = min(visible.width(), max(16, *(metrics.horizontalAdvance(line) + 8 for _, line in lines)))
         height = min(visible.height(), max(frame.height(), metrics.height() + 3))
         x = max(visible.left(), min(visible.right() - width, x0))
         y = max(visible.top(), min(visible.bottom() - height, y0))
-        self.inline_editor.setGeometry(QRectF(x, y, width, height).toAlignedRect())
+        editor.setGeometry(QRectF(x, y, width, height).toAlignedRect())
 
     def sync_text_actions(self):
         index = self.selected_annotation
@@ -371,9 +393,7 @@ class PreviewCanvas(ImageCanvas):
         )[2:4]
         x = box.right() - resized.width() if pin_right else box.left()
         y = box.bottom() - resized.height() if pin_bottom else box.top()
-        u = max(0, min(1, x / space.x())) if space.x() else 0
-        v = max(0, min(1, y / space.y())) if space.y() else 0
-        self.annotation_resized.emit(index, size, u, v)
+        self.annotation_resized.emit(index, size, *annotation_coordinates(space, QPointF(x, y)))
 
     def image_rect(self):
         if self.zoom is None or self.source_size.isEmpty():
@@ -539,9 +559,7 @@ class PreviewCanvas(ImageCanvas):
             point = self.image_point(event.position(), area) - grab_offset
             settings = self.display_annotation(index)
             space = annotation_layout(settings, self.source_size.width(), self.source_size.height())[3]
-            u = max(0, min(1, point.x() / space.x())) if space.x() else 0
-            v = max(0, min(1, point.y() / space.y())) if space.y() else 0
-            self.annotation_moved.emit(index, u, v)
+            self.annotation_moved.emit(index, *annotation_coordinates(space, point))
         elif self.drag is not None:
             self.offset = self.image_rect().center() - QRectF(self.rect()).center() + event.position() - self.drag
             self.drag = event.position()
@@ -610,11 +628,36 @@ class PreviewCanvas(ImageCanvas):
         super().leaveEvent(event)
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_Escape and self.repair.points:
+        key = event.key()
+        if key == Qt.Key.Key_Escape and self.repair.points:
             self.cancel_repair()
             event.accept()
             return
+        index = self.selected_annotation
+        if (index is not None and self.inline_index is None and self.show_annotations and not self.split_mode
+                and not self.picking and not self.repair.active and not self.local_mask_active()
+                and self.annotation_drag is None and self.annotation_resize is None and not self.source_size.isEmpty()):
+            modifiers = event.modifiers()
+            if key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and modifiers == Qt.KeyboardModifier.NoModifier:
+                if not event.isAutoRepeat():
+                    self.text_delete_requested.emit()
+                event.accept()
+                return
+            direction = self.ADJUSTMENT_KEYS.get(key)
+            if direction is not None and modifiers in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier):
+                self.nudge_annotation(index, direction, 10 if modifiers == Qt.KeyboardModifier.ShiftModifier else 1)
+                event.accept()
+                return
         super().keyPressEvent(event)
+
+    def nudge_annotation(self, index, direction, step):
+        _, _, box, space, *_ = annotation_layout(
+            self.display_annotation(index), self.source_size.width(), self.source_size.height(),
+        )
+        offset = QPointF(direction[0] * step, direction[1] * step)
+        position = annotation_coordinates(space, box.topLeft() + offset)
+        if position != annotation_coordinates(space, box.topLeft()):
+            self.annotation_nudged.emit(index, *position)
 
     def end_annotation_drag(self):
         if self.annotation_drag is not None or self.annotation_resize is not None:

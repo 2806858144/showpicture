@@ -8,7 +8,7 @@ from zlib import compress, decompress
 import cv2
 import numpy as np
 
-from .adjustments import CURVE_X, ToneSettings, apply_tone
+from .adjustments import CURVE_X, ToneSettings, analysis_rgb, apply_tone
 
 
 @dataclass(frozen=True)
@@ -37,14 +37,20 @@ LOOKS = {
 
 
 def sample_pixels(image):
+    foreground = analysis_rgb(image)
+    if foreground.shape[:2] != image.shape[:2]:
+        count = len(foreground)
+        indices = np.linspace(0, count - 1, min(count, 64 * 64)).round().astype(int)
+        return foreground[indices]
     # Sample real pixels rather than averaging neighboring colors during resizing.
     h, w = image.shape[:2]
     ys = np.linspace(0, h - 1, min(h, 64)).round().astype(int)
     xs = np.linspace(0, w - 1, min(w, 64)).round().astype(int)
-    return image[ys[:, None], xs]
+    return foreground[ys[:, None], xs]
 
 
 def measure(image):
+    image = analysis_rgb(image)
     gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
     shadow, midtone, highlight = np.percentile(gray, [0.5, 50, 99.5])
     rgb = image.astype(np.float32)
@@ -150,7 +156,7 @@ def record_style(image, tone):
             response = chart_response(path, value)
             responses[path] = b64encode(compress(response.tobytes())).decode("ascii")
     return dict(target=asdict(measure(apply_tone(pixels, tone))),
-                source=sha256(pixels.tobytes()).hexdigest(), responses=responses)
+                source=sha256(pixels.tobytes()).hexdigest(), responses=responses, foreground=True)
 
 
 @lru_cache(maxsize=256)
@@ -169,17 +175,20 @@ def recover_control(path, encoded):
     return nearest
 
 
-def restore_style(image, record):
+def restore_style(image, record, *, legacy_image=None):
     tone = ToneSettings()
     for path, response in record["responses"].items():
         tone = set_control(tone, path, recover_control(path, response))
     if sha256(sample_pixels(image).tobytes()).hexdigest() == record["source"]:
         return tone
+    if legacy_image is not None and not record.get("foreground"):
+        if sha256(sample_pixels(legacy_image()).tobytes()).hexdigest() == record["source"]:
+            return tone
     controls = [path for path in record["responses"] if path != "equalize"]
     return match_style(image, ColorFeatures(**record["target"]), tone, controls)
 
 
-def fit_style(image, style) -> ToneSettings:
+def fit_style(image, style, *, legacy_image=None) -> ToneSettings:
     if isinstance(style, ColorFeatures):
         return match_style(image, style)
-    return restore_style(image, style)
+    return restore_style(image, style, legacy_image=legacy_image)

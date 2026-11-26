@@ -141,9 +141,11 @@ class TextContentEdit(QPlainTextEdit):
 
 class OverlayPanel(QWidget):
     changed = Signal()
+    content_edited = Signal()
     selection_requested = Signal()
     style_edit_started = Signal()
     style_edit_finished = Signal()
+    step_released = Signal(object)
     add_requested = Signal()
     template_requested = Signal(object)
     text_required = Signal()
@@ -157,6 +159,7 @@ class OverlayPanel(QWidget):
         self.style_settings = defaults.style
         self.custom_position = defaults.custom_position
         self.has_text_layers = False
+        self.stepping_button = None
         self.content = TextContentEdit()
         self.content.setObjectName("textContentEditor")
         self.content.setPlaceholderText(placeholder)
@@ -232,6 +235,7 @@ class OverlayPanel(QWidget):
     def build_layer_list(self, layout):
         layers = self.card(layout, "文字层")
         self.layers_card = layers.parentWidget()
+        self.layers_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.layer_list = QListWidget()
         self.layer_list.setObjectName("textLayerList")
         self.layer_list.setItemDelegate(CheckableItemDelegate(self.layer_list))
@@ -409,8 +413,7 @@ class OverlayPanel(QWidget):
         spin.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         return spin
 
-    @staticmethod
-    def stepper(spin, label):
+    def stepper(self, spin, label):
         spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
         frame = QWidget()
@@ -425,11 +428,21 @@ class OverlayPanel(QWidget):
             describe(button, "toolTip", prompt + "{label}", label=label)
             button.setFixedWidth(20)
             button.setAutoRepeat(True)
-            button.clicked.connect(step)
+            button.clicked.connect(lambda _, button=button, step=step: self.step_value(button, step))
             layout.addWidget(button)
             if glyph == "−":
                 layout.addWidget(spin, 1)
         return frame
+
+    def step_value(self, button, step):
+        self.stepping_button = button
+        try:
+            step()
+        finally:
+            self.stepping_button = None
+        # Qt emits clicks during auto-repeat while the button is still down.
+        if not button.isDown():
+            self.step_released.emit(button)
 
     def build_text_style(self, layout, defaults):
         style = self.card(layout, "样式")
@@ -559,7 +572,7 @@ class OverlayPanel(QWidget):
                 cursor.setPosition(min(position, self.content.document().characterCount() - 1))
                 self.content.setTextCursor(cursor)
         self.selection_requested.emit()
-        self.changed.emit()
+        self.content_edited.emit()
 
     def sync_typography(self):
         self.font_choice.setCurrentIndex(max(0, self.font_choice.findData(self.style_settings.family)))

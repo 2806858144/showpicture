@@ -476,12 +476,23 @@ class ParameterValue(QDoubleSpinBox):
 
 
 class DefaultSlider(QSlider):
+    ADJUSTMENT_KEYS = (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down,
+                       Qt.Key.Key_PageUp, Qt.Key.Key_PageDown, Qt.Key.Key_Home, Qt.Key.Key_End)
+
     def __init__(self, default: int, gradient: tuple[str, str] | None = None):
         super().__init__(Qt.Orientation.Horizontal)
         self.default = default
         self.gradient = gradient
         self.colors = DARK
+        self.keyboard_adjusting = False
         self.setMinimumHeight(22)
+
+    def keyPressEvent(self, event) -> None:
+        self.keyboard_adjusting = event.key() in self.ADJUSTMENT_KEYS
+        try:
+            super().keyPressEvent(event)
+        finally:
+            self.keyboard_adjusting = False
 
     def paintEvent(self, event) -> None:
         option = QStyleOptionSlider()

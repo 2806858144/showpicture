@@ -1,4 +1,3 @@
-from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -10,7 +9,7 @@ from PySide6.QtWidgets import (
 from fileio.images import IMAGE_FILTER
 from .i18n import tr
 from .batch_export import BatchEntry, BatchExportTask, BatchOptions
-from .parameter_groups import ParameterGroups, group_names
+from .parameter_groups import ParameterGroups, apply_parameters, group_names
 from .pipeline import EditSettings
 from .widgets import DropdownBox, StepSpinBox
 
@@ -255,7 +254,7 @@ class BatchExportDialog(QDialog):
                 parameters = self.groups.capture(self.current)
             elif source == "copied":
                 parameters = self.copied
-            edits = replace(EditSettings(), **parameters)
+            edits = apply_parameters(EditSettings(), parameters)
             entries = tuple(BatchEntry(path, edits) for path in sources)
             style = self.styles[self.style.currentIndex()]
         else:
