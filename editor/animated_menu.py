@@ -11,6 +11,7 @@ class AnimatedDropdownMenu(QMenu):
 
     def __init__(self, trigger):
         super().__init__(trigger)
+        self.setObjectName("animatedDropdownMenu")
         self.trigger = trigger
         self.closing = False
         self.pending_action = None
@@ -35,6 +36,7 @@ class AnimatedDropdownMenu(QMenu):
             return
 
         self.preparing.emit()
+        self.setMaximumSize(self.trigger.screen().availableGeometry().size())
         self.motion.opacity = self.motion.slide = 0.0
         animate = motion_enabled(self)
         self.setWindowOpacity(0.0 if animate else 1.0)
@@ -52,14 +54,20 @@ class AnimatedDropdownMenu(QMenu):
         rect = QWidgetItem(trigger).geometry().translated(-trigger.pos())
         origin = trigger.mapToGlobal(rect.topLeft())
         screen = trigger.screen().availableGeometry()
-        size = self.sizeHint()
-        if origin.y() + rect.height() + size.height() <= screen.bottom():
+        size = self.sizeHint().boundedTo(self.maximumSize())
+        if origin.y() + rect.height() + size.height() <= screen.bottom() + 1:
             origin += QPoint(0, rect.height())
         elif origin.y() - size.height() >= screen.top():
             origin -= QPoint(0, size.height())
         if trigger.layoutDirection() == Qt.LayoutDirection.RightToLeft:
             origin += QPoint(rect.width() - size.width(), 0)
-        return origin
+        return self.keep_on_screen(origin, size)
+
+    def keep_on_screen(self, point, size):
+        screen = self.trigger.screen().availableGeometry()
+        x = max(screen.left(), min(point.x(), screen.right() + 1 - size.width()))
+        y = max(screen.top(), min(point.y(), screen.bottom() + 1 - size.height()))
+        return QPoint(x, y)
 
     def play(self, animate=None):
         if animate is None:
@@ -68,7 +76,7 @@ class AnimatedDropdownMenu(QMenu):
 
     def render_motion(self):
         self.setWindowOpacity(self.motion.opacity)
-        self.move(self.motion.position(self.anchor))
+        self.move(self.keep_on_screen(self.motion.position(self.anchor), self.size()))
         self.trigger.set_menu_expansion(self.motion.slide)
 
     def dismiss(self, action=None):
@@ -81,10 +89,7 @@ class AnimatedDropdownMenu(QMenu):
 
     def finish_motion(self):
         if self.closing:
-            action, self.pending_action = self.pending_action, None
             self.hide()
-            if action is not None:
-                action.trigger()
 
     def hideEvent(self, event):
         self.motion.animation.stop()
@@ -96,6 +101,7 @@ class AnimatedDropdownMenu(QMenu):
         self.trigger.set_menu_expansion(0.0)
         super().hideEvent(event)
         if action is not None:
+            # Deliver the action after Qt has finished releasing the popup's input grab.
             QTimer.singleShot(0, action, action.trigger)
 
     def eventFilter(self, watched, event):
@@ -107,11 +113,11 @@ class AnimatedDropdownMenu(QMenu):
             self.hide()
         elif kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick):
             point = event.globalPosition().toPoint()
-            if (event.button() == Qt.MouseButton.LeftButton
-                    and self.trigger.rect().contains(self.trigger.mapFromGlobal(point))):
-                self.toggle()
-                return True
             if not self.rect().contains(self.mapFromGlobal(point)):
+                if (event.button() == Qt.MouseButton.LeftButton
+                        and self.trigger.rect().contains(self.trigger.mapFromGlobal(point))):
+                    self.toggle()
+                    return True
                 self.dismiss()
         return super().eventFilter(watched, event)
 

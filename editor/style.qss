@@ -461,6 +461,9 @@ QComboBox QFrame {
 QMenu {
     padding: 4px;
 }
+QMenu#animatedDropdownMenu {
+    menu-scrollable: 1;
+}
 QMenu::item {
     padding: 6px 18px 6px 24px;
     border-radius: 4px;

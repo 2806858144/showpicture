@@ -125,6 +125,26 @@ def draw_dropdown_chevron(painter, option, *, rotation=0.0) -> None:
     painter.restore()
 
 
+def paint_combo_box(painter, option):
+    option.subControls &= ~QStyle.SubControl.SC_ComboBoxArrow
+    painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
+    painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
+
+
+class NativeDropdownBox(QComboBox):
+    def paintEvent(self, event) -> None:
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        painter = QStylePainter(self)
+        paint_combo_box(painter, option)
+        rect = QRectF(option.rect)
+        color = option.palette.color(QPalette.ColorRole.ButtonText)
+        painter.translate(rect.right() - 14, rect.center().y())
+        painter.scale(0.7, 0.7)
+        draw_chevron(painter, QPointF(0, -3.5), color, upward=True)
+        draw_chevron(painter, QPointF(0, 3.5), color)
+
+
 class DropdownBox(QComboBox):
     def __init__(self):
         super().__init__()
@@ -158,10 +178,8 @@ class DropdownBox(QComboBox):
     def paintEvent(self, event) -> None:
         option = QStyleOptionComboBox()
         self.initStyleOption(option)
-        option.subControls &= ~QStyle.SubControl.SC_ComboBoxArrow
         painter = QStylePainter(self)
-        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
-        painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
+        paint_combo_box(painter, option)
         draw_dropdown_chevron(painter, option, rotation=180 * self.menu_expansion)
 
 

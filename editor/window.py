@@ -6,7 +6,7 @@ from PySide6.QtCore import (
     QEasingCurve, QEvent, QPointF, QPropertyAnimation, QSettings, QSignalBlocker, QSize, QThreadPool, QTimer, Qt,
     QVariantAnimation,
 )
-from PySide6.QtGui import QAction, QColor, QImage, QKeySequence, QPalette, QPixmap
+from PySide6.QtGui import QColor, QImage, QKeySequence, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractSpinBox, QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
     QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
@@ -55,8 +55,8 @@ from .tool_navigation import (
 )
 from .tone_style_store import ToneStyleStore
 from .widgets import (
-    CheckBox, CompareButton, DefaultSlider, DragScrollArea, DropdownBox, ElidedLabel, GeometryButton,
-    OpenImageButton, SliderRow, panel_heading,
+    CheckBox, CompareButton, DefaultSlider, DragScrollArea, ElidedLabel, GeometryButton,
+    NativeDropdownBox, OpenImageButton, SliderRow, panel_heading,
 )
 from .worker import ColorAnalysisTask, CutoutTask, RenderTask, brightness_histogram
 from .workspace_routes import WorkspaceRoutes
@@ -253,10 +253,6 @@ class EditorWindow(QMainWindow):
         self.styles_button = AnimatedDropdownButton("一键调色风格")
         self.styles_menu = self.styles_button.menu()
         self.tone_styles = ToneStyleStore(self.preferences)
-        self.delete_style_action = QAction("删除自定义调色风格…", self)
-        self.delete_style_action.triggered.connect(self.delete_style)
-        self.delete_style_action.setEnabled(bool(self.saved_styles))
-        edit_menu.addAction(self.delete_style_action)
         self.styles_menu.preparing.connect(self.build_style_menu)
         self.picker = self.tone.picker
         self.picker.toggled.connect(self.toggle_picker)
@@ -1234,7 +1230,8 @@ class EditorWindow(QMainWindow):
                 self.styles_menu.addSeparator()
         record_action = self.styles_menu.addAction(tr("记录当前调色特征…"), self.save_style)
         record_action.setEnabled(self.color_task is None)
-        self.styles_menu.addAction(self.delete_style_action)
+        delete_action = self.styles_menu.addAction(tr("删除自定义调色风格…"), self.delete_style)
+        delete_action.setEnabled(bool(self.saved_styles))
 
     def delete_style(self):
         if not self.saved_styles:
@@ -1243,9 +1240,10 @@ class EditorWindow(QMainWindow):
         dialog.setWindowTitle(tr("删除自定义调色风格"))
         layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel(tr("选择要删除的风格")))
-        choice = DropdownBox()
+        choice = NativeDropdownBox()
         choice.setAccessibleName(tr("选择要删除的风格"))
         choice.addItems(list(self.saved_styles))
+        choice.setEnabled(choice.count() > 1)
         layout.addWidget(choice)
         buttons = QDialogButtonBox()
         buttons.addButton(tr("删除"), QDialogButtonBox.ButtonRole.AcceptRole)
@@ -1259,7 +1257,6 @@ class EditorWindow(QMainWindow):
         if not accepted or name not in self.saved_styles:
             return
         self.tone_styles.remove(name)
-        self.delete_style_action.setEnabled(bool(self.saved_styles))
 
     def apply_style(self, target):
         self.request_color_analysis(lambda analysis, edits: analysis.fit(edits, target), self.apply_analyzed_tone)
@@ -1279,7 +1276,6 @@ class EditorWindow(QMainWindow):
 
     def store_style(self, name, record):
         self.tone_styles.save(name, record)
-        self.delete_style_action.setEnabled(True)
 
     def sample_white_balance(self, u, v):
         if self.preview_pending or self.preview_error or self.compare.comparing:
