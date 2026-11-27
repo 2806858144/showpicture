@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from enum import Enum
 from functools import lru_cache
 from os import cpu_count
+from pathlib import Path
 from struct import unpack_from
 from threading import Lock
 
@@ -17,6 +18,8 @@ from geometry.operations import resize_for_preview, resize_image
 MAX_MATTE_EDGE = 1024
 PNG_HEADER = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
 MODEL_NAME = "u2net"
+EDGE_SHIFT_LIMIT = 12
+FEATHER_LIMIT = 12
 _session_lock = Lock()
 
 
@@ -26,10 +29,37 @@ class CutoutStage(Enum):
     INFERENCE = "本地抠图"
 
 
+class ModelStatus(Enum):
+    CHECKING = "正在检查本地模型…"
+    CACHED = "本地模型已缓存 · 可离线使用"
+    DOWNLOAD_REQUIRED = "首次使用需下载约 176 MB 模型"
+    MISSING_DEPENDENCIES = "尚未安装本地抠图依赖"
+
+
+def model_status():
+    try:
+        from onnxruntime import get_available_providers
+        from rembg.sessions.u2net import U2netSession
+
+        if "CPUExecutionProvider" not in get_available_providers():
+            return ModelStatus.MISSING_DEPENDENCIES
+        path = U2netSession.resolve_existing(f"{MODEL_NAME}.onnx")
+        if path and Path(path).is_file():
+            return ModelStatus.CACHED
+    except (ImportError, OSError, RuntimeError, SystemExit):
+        return ModelStatus.MISSING_DEPENDENCIES
+    return ModelStatus.DOWNLOAD_REQUIRED
+
+
 @dataclass(frozen=True)
 class CutoutSettings:
     matte_png: str = ""
     color: tuple[int, int, int] | None = None
+    edge_shift: int = 0
+    feather: int = 0
+
+    def matte_key(self):
+        return self.matte_png, self.edge_shift, self.feather
 
 
 @lru_cache(maxsize=2)
@@ -96,18 +126,35 @@ def estimate_matte(image: np.ndarray, report_stage: Callable[[CutoutStage], None
     return b64encode(png).decode("ascii")
 
 
-def apply_matte(image: np.ndarray, encoded: str) -> np.ndarray:
+@lru_cache(maxsize=4)
+def adjusted_alpha(encoded: str, edge_shift: int = 0, feather: int = 0) -> np.ndarray:
+    alpha = decode_matte(encoded)[..., 3]
+    if edge_shift:
+        diameter = 2 * abs(edge_shift) + 1
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (diameter, diameter))
+        operation = cv2.dilate if edge_shift > 0 else cv2.erode
+        alpha = operation(alpha, kernel)
+    if feather:
+        alpha = cv2.GaussianBlur(alpha, (0, 0), feather / 2, borderType=cv2.BORDER_REPLICATE)
+    alpha.setflags(write=False)
+    return alpha
+
+
+def apply_matte(image: np.ndarray, encoded: str, edge_shift: int = 0, feather: int = 0) -> np.ndarray:
     if not encoded:
         return image
     height, width = image.shape[:2]
     estimated = resize_image(decode_matte(encoded), (width, height), cv2.INTER_LINEAR)
-    alpha = estimated[..., 3]
+    original_alpha = estimated[..., 3]
+    alpha = original_alpha
+    if edge_shift or feather:
+        alpha = cv2.resize(adjusted_alpha(encoded, edge_shift, feather), (width, height), interpolation=cv2.INTER_LINEAR)
     result = np.empty((height, width, 4), dtype=np.uint8)
     result[..., :3] = image[..., :3]
     if image.shape[2] == 4:
         result[..., 3] = (image[..., 3].astype(np.uint16) * alpha + 127) // 255
     else:
-        soft = (alpha > 0) & (alpha < 255)
+        soft = (alpha > 0) & (alpha < 255) & (original_alpha > 0) & (original_alpha < 255)
         result[soft, :3] = estimated[soft, :3]
         result[..., 3] = alpha
     return result

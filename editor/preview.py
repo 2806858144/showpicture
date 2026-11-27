@@ -153,6 +153,9 @@ class PreviewCanvas(ImageCanvas):
         self.repair.diameter = value
         self.update()
 
+    def set_repair_algorithm(self, algorithm):
+        self.repair.algorithm = algorithm
+
     def repair_point(self, position):
         return self.repair.point_at(position, self.image_rect(), self.image.size())
 

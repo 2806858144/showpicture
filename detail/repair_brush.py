@@ -1,7 +1,7 @@
 from PySide6.QtCore import QPointF, QSize, Qt
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, QPen, QPolygonF, QTransform
 
-from .repair import RepairStroke
+from .repair import DEFAULT_REPAIR_ALGORITHM, RepairStroke
 
 
 DEFAULT_BRUSH_DIAMETER = 24
@@ -11,6 +11,7 @@ class RepairBrush:
     def __init__(self):
         self.active = False
         self.diameter = DEFAULT_BRUSH_DIAMETER
+        self.algorithm = DEFAULT_REPAIR_ALGORITHM
         self.source_size = QSize()
         self.projection = None
         self.inverse = None
@@ -56,7 +57,7 @@ class RepairBrush:
         points = tuple(((point.x() + 0.5) / self.source_size.width(), (point.y() + 0.5) / self.source_size.height())
                        for point in self.points)
         self.points.clear()
-        return RepairStroke(points, self.diameter)
+        return RepairStroke(points, self.diameter, self.algorithm)
 
     def cancel(self):
         self.points.clear()

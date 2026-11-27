@@ -1,11 +1,11 @@
 import cv2
 from PySide6.QtCore import QBuffer, QIODevice, QObject, QRunnable, QSize, Qt, Signal
-from PySide6.QtGui import QImageReader
+from PySide6.QtGui import QImage, QImageReader
 
-from cutout.matte import estimate_matte
+from cutout.matte import adjusted_alpha, estimate_matte
 from filters.presets import FACE_PRESETS, FilterSettings, thumbnail
 from fileio.images import encode_image, has_transparency, rgb_on_white, save_encoded, save_image, scale_image, to_qimage
-from geometry.operations import resize_for_preview
+from geometry.operations import preview_size, resize_for_preview
 from portrait.beauty import beautify_faces
 from .pipeline import EditSettings, render_composition, render_image
 
@@ -59,6 +59,15 @@ def brightness_histogram(rgb):
     mask = (rgb[..., 3] != 0).astype("uint8") if rgb.shape[2] == 4 else None
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     return cv2.calcHist([gray], [0], mask, [256], [0, 256]).ravel()
+
+
+def matte_thumbnail(cutout):
+    if not cutout.matte_png:
+        return QImage()
+    alpha = adjusted_alpha(*cutout.matte_key())
+    size = preview_size(alpha.shape[1], alpha.shape[0], 256)
+    thumbnail = cv2.resize(alpha, size, interpolation=cv2.INTER_AREA)
+    return QImage(thumbnail.data, *size, thumbnail.strides[0], QImage.Format.Format_Grayscale8).copy()
 
 
 class FaceThumbnailSignals(QObject):
@@ -126,7 +135,7 @@ class RenderTask(QRunnable):
                     before = self.before
                     if self.split_comparison and before is None:
                         before = to_qimage(render_composition(self.original, self.settings, preview=preview))
-                    output = to_qimage(result), brightness_histogram(result), before
+                    output = to_qimage(result), brightness_histogram(result), before, matte_thumbnail(self.settings.cutout)
                 else:
                     save_image(result, self.path)
                     output = self.path

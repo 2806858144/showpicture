@@ -15,9 +15,9 @@ from PySide6.QtWidgets import (
 )
 
 from cutout.matte import CutoutStage
-from cutout.panel import CutoutPanel
-from detail.repair import MAX_BRUSH_DIAMETER, RepairStroke
-from detail.repair_brush import DEFAULT_BRUSH_DIAMETER
+from cutout.panel import KEEP_BACKGROUND, CutoutPanel
+from detail.repair import RepairStroke
+from detail.repair_panel import RepairPanel
 from fileio.drafts import DRAFT_FILTER
 from fileio.images import IMAGE_FILTER, format_file_size, load_image, to_array, to_qimage
 from filters.panel import FilterPanel
@@ -64,7 +64,6 @@ from .workspace_routes import WorkspaceRoutes
 
 
 FINE_ROTATION_LIMIT = 45
-REPAIR_HELP = "点击或拖过污点，松开后应用修复。\n放大后按住 Shift 拖动可平移。\nCtrl+Z 撤销上一笔。"
 
 
 class EditorWindow(QMainWindow):
@@ -76,6 +75,7 @@ class EditorWindow(QMainWindow):
         set_language("zh_CN")
         self.language = "zh_CN"
         self.original = None
+        self.source_has_alpha = False
         self.face_analysis = None
         self.color_analysis = None
         self.color_task = None
@@ -113,6 +113,7 @@ class EditorWindow(QMainWindow):
         self.last_exported_edits = None
         self.text_layers = ()
         self.repair_strokes = ()
+        self.repair_effects_hidden = False
         self.active_text_index = 0
         self.restoring = False
         self.history_merge_timer = QTimer(self, singleShot=True, interval=550)
@@ -317,20 +318,16 @@ class EditorWindow(QMainWindow):
         self.canvas.mask_moved.connect(self.local_tone.replace_active)
         self.canvas.mask_drag_finished.connect(self.end_history_group)
         self.canvas.repair_completed.connect(self.add_repair_stroke)
-        repair = QWidget()
-        repair_layout = QVBoxLayout(repair)
-        self.repair_help = QLabel(REPAIR_HELP)
-        self.repair_help.setObjectName("fileInfo")
-        self.repair_help.setWordWrap(True)
-        repair_layout.addWidget(self.repair_help)
-        self.repair_diameter = SliderRow("笔刷直径", 1, MAX_BRUSH_DIAMETER, DEFAULT_BRUSH_DIAMETER, suffix=" px")
-        self.repair_diameter.slider.setToolTip("按原图像素计量，随画布缩放显示。")
+        self.repair_panel = RepairPanel()
+        self.repair_diameter = self.repair_panel.diameter
         self.repair_diameter.slider.valueChanged.connect(self.canvas.set_repair_diameter)
-        repair_layout.addWidget(self.repair_diameter)
-        repair_layout.addStretch()
-        self.add_panel(repair, "污点修复")
+        self.repair_panel.algorithm_changed.connect(self.canvas.set_repair_algorithm)
+        self.repair_panel.undo_requested.connect(lambda: self.set_repair_strokes(self.repair_strokes[:-1]))
+        self.repair_panel.clear_requested.connect(lambda: self.set_repair_strokes(()))
+        self.repair_panel.visibility_requested.connect(self.toggle_repair_effects)
+        self.add_panel(self.repair_panel, "污点修复")
         self.repair_page = self.tabs.widget(self.tabs.count() - 1)
-        self.cutout = CutoutPanel()
+        self.cutout = CutoutPanel(self.pool)
         self.cutout.requested.connect(self.start_cutout)
         self.cutout.changed.connect(self.schedule_preview)
         self.add_panel(self.cutout, "抠图换底")
@@ -624,7 +621,7 @@ class EditorWindow(QMainWindow):
         self.cutout.sync_controls()
         self.text.retranslate()
         self.text.set_layers(self.text_layers, self.active_text_index)
-        self.update_repair_help()
+        self.update_repair_controls()
         self.update_file_info()
         self.set_beauty_face_count(self.beauty_face_count)
         self.update_availability()
@@ -751,6 +748,8 @@ class EditorWindow(QMainWindow):
             button.update()
         self.crop_button.setIcon(tool_icon(0, self.colors["text"], self.crop_button.devicePixelRatioF()))
         self.text.set_theme(self.colors, light=name == "light")
+        self.cutout.set_theme(self.colors)
+        self.local_tone.set_theme(self.colors)
         self.tool_navigation.refresh(self.colors)
         self.sidebar_toggle.colors = self.colors
         self.sidebar_toggle.update_hint()
@@ -911,7 +910,7 @@ class EditorWindow(QMainWindow):
                     and self.workspace.currentWidget() is self.body
                     and QApplication.activePopupWidget() is None):
                 focus = QApplication.focusWidget()
-                if (focus is not self.text.layer_list
+                if (focus not in (self.text.layer_list, self.local_tone.layer_list)
                         and not isinstance(focus, (QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox, QComboBox))
                         and (not isinstance(focus, QAbstractButton) or focus is self.compare)):
                     self.compare_key_held = True
@@ -937,9 +936,12 @@ class EditorWindow(QMainWindow):
         self.canvas.finish_inline()
         self.canvas.end_mask_drag()
         self.canvas.cancel_repair()
+        self.repair_effects_hidden = False
         if self.cutout.error:
             self.cutout.set_activity()
+        self.cutout.pending_color = KEEP_BACKGROUND
         self.original = original
+        self.source_has_alpha = original.shape[2] == 4 and bool(original[..., 3].min() < 255)
         self.face_analysis = FaceAnalysis(original)
         source_cache = SourcePreparation(original)
         self.color_analysis = ColorAnalysis(original, source_cache)
@@ -992,6 +994,7 @@ class EditorWindow(QMainWindow):
         self.canvas.cancel_repair()
         if self.cutout_task is not None and self.cutout_task.original is self.original:
             self.discard_cutout_result = True
+            self.cutout.pending_color = KEEP_BACKGROUND
         elif self.cutout.error:
             self.cutout.set_activity()
             self.clear_file_message()
@@ -1023,7 +1026,7 @@ class EditorWindow(QMainWindow):
             self.filters.set_settings(edits.image_filter, edits.face_filter)
             self.local_tone.set_masks(edits.local_masks)
             self.repair_strokes = edits.repair_strokes
-            self.cutout.set_settings(edits.cutout, source_has_alpha=self.original is not None and self.original.shape[2] == 4)
+            self.cutout.set_settings(edits.cutout, source_has_alpha=self.source_has_alpha)
             self.text_layers = edits.texts
             self.active_text_index = min(self.active_text_index, max(0, len(edits.texts) - 1))
             self.text.set_settings(edits.texts[self.active_text_index] if edits.texts else self.default_text)
@@ -1145,11 +1148,12 @@ class EditorWindow(QMainWindow):
     def sync_local_mask(self):
         active = self.tool_panel_open and self.tabs.currentWidget() is self.local_tone_page
         mask = self.local_tone.active_mask() if active else None
-        self.canvas.set_local_mask(mask, self.local_tone.coverage.isChecked())
+        self.canvas.set_local_mask(mask if mask is not None and mask.visible else None,
+                                   self.local_tone.coverage.isChecked())
 
     def sync_repair_tool(self):
         active = (self.original is not None and self.tool_panel_open and self.tabs.currentWidget() is self.repair_page
-                  and not self.compare.comparing and not self.split_compare.isChecked())
+                  and not self.compare.comparing and not self.split_compare.isChecked() and not self.repair_effects_hidden)
         size = QSize()
         projection = None
         if active and self.edited_composition == self.current_edits.composition_key():
@@ -1162,13 +1166,29 @@ class EditorWindow(QMainWindow):
         self.repair_strokes = (*self.repair_strokes, stroke)
         self.schedule_preview()
 
-    def start_cutout(self):
+    def set_repair_strokes(self, strokes):
+        if strokes != self.repair_strokes:
+            self.canvas.cancel_repair()
+            self.repair_strokes = strokes
+            self.schedule_preview()
+
+    def toggle_repair_effects(self):
+        if self.repair_strokes:
+            self.canvas.cancel_repair()
+            self.repair_effects_hidden = not self.repair_effects_hidden
+            self.schedule_preview()
+
+    def preview_repair_strokes(self):
+        return () if self.repair_effects_hidden else self.current_edits.repair_strokes
+
+    def start_cutout(self, color=KEEP_BACKGROUND):
         if self.original is None or self.cutout_task is not None:
             return
         self.discard_cutout_result = False
         self.cutout_task = CutoutTask(self.original)
         self.cutout_task.signals.stage_changed.connect(self.update_cutout_stage)
         self.cutout_task.signals.finished.connect(self.finish_cutout)
+        self.cutout.pending_color = color
         self.cutout.set_activity(CutoutStage.PREPARE_MODEL)
         self.clear_file_message()
         self.pool.start(self.cutout_task)
@@ -1187,10 +1207,13 @@ class EditorWindow(QMainWindow):
             self.file_message = lambda: tr("{message} · 可重试", message=self.cutout.activity_text)
             self.file_message_timer.start()
         else:
+            color = self.cutout.pending_color
             self.cutout.set_activity()
             if current:
                 edits = self.settings()
-                self.apply_settings(replace(edits, cutout=replace(edits.cutout, matte_png=matte)))
+                if color is KEEP_BACKGROUND:
+                    color = edits.cutout.color
+                self.apply_settings(replace(edits, cutout=replace(edits.cutout, matte_png=matte, color=color)))
         self.update_status()
 
     def toggle_picker(self, enabled):
@@ -1457,6 +1480,7 @@ class EditorWindow(QMainWindow):
             self.text_required_notice.hide()
         self.canvas.set_annotations(*edits.texts)
         self.sync_local_mask()
+        self.update_repair_controls()
         if edits != self.current_edits:
             previous = self.current_edits
             self.capture_history(previous, merge_from)
@@ -1496,7 +1520,8 @@ class EditorWindow(QMainWindow):
             split = self.split_compare.isChecked()
             cached = self.split_frames.get(full) if split else None
             before = cached[1] if cached and cached[0] == self.current_edits.composition_key() else None
-            self.preview_task = RenderTask(self.revision, self.original, self.current_edits,
+            edits = replace(self.current_edits, repair_strokes=()) if self.repair_effects_hidden else self.current_edits
+            self.preview_task = RenderTask(self.revision, self.original, edits,
                                            full_preview=full, face_analysis=self.face_analysis,
                                            preview_cache=self.preview_caches[not full], split_comparison=split,
                                            before=before)
@@ -1509,9 +1534,11 @@ class EditorWindow(QMainWindow):
         if self.closing:
             return
         composition = task.settings.composition_key()
-        same_frame = task.original is self.original and composition == self.current_edits.composition_key()
+        same_frame = (task.original is self.original and composition == self.current_edits.composition_key()
+                      and task.settings.repair_strokes == self.preview_repair_strokes())
         if same_frame and not error:
-            self.edited_preview, histogram, before = output
+            self.edited_preview, histogram, before, matte = output
+            self.cutout.set_matte_preview(task.settings.cutout.matte_key(), matte)
             if self.workspace.currentWidget() is self.theme_page:
                 self.theme_page.preview.set_image(self.edited_preview)
             self.edited_composition = composition
@@ -1561,8 +1588,7 @@ class EditorWindow(QMainWindow):
 
     def toggle_split_comparison(self, active: bool) -> None:
         self.picker.setEnabled(not active)
-        self.repair_diameter.setEnabled(not active)
-        self.update_repair_help()
+        self.update_repair_controls()
         if active:
             self.picker.setChecked(False)
             self.canvas.finish_inline()
@@ -1576,9 +1602,12 @@ class EditorWindow(QMainWindow):
         self.show_image()
         self.update_status()
 
-    def update_repair_help(self):
-        self.repair_help.setText(tr("分割对比已开启。点击顶部「分割对比」退出后即可使用笔刷。"
-                                    if self.split_compare.isChecked() else REPAIR_HELP))
+    def update_repair_controls(self):
+        if not self.repair_strokes:
+            self.repair_effects_hidden = False
+        self.repair_panel.set_state(
+            len(self.repair_strokes), hidden=self.repair_effects_hidden, split=self.split_compare.isChecked(),
+        )
 
     def show_image(self) -> None:
         compare = self.compare.comparing

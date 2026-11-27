@@ -53,7 +53,7 @@ class EditSettings:
         return self.rotation, self.crop, self.geometry, self.rotation_angle, self.crop_rotation_corners
 
     def color_analysis_key(self) -> tuple:
-        return self.composition_key(), self.cutout.matte_png, self.repair_strokes
+        return self.composition_key(), self.cutout.matte_key(), self.repair_strokes
 
 
 class FaceAnalysis:
@@ -244,7 +244,7 @@ def _apply_rgb(image, transform, *args, extend=False):
 
 
 def _repair_source(original, edits):
-    foreground = apply_matte(original, edits.cutout.matte_png)
+    foreground = apply_matte(original, *edits.cutout.matte_key())
     return _apply_rgb(foreground, repair_spots, edits.repair_strokes, extend=bool(edits.repair_strokes))
 
 
@@ -261,8 +261,8 @@ class SourcePreparation:
         self._image = None
 
     def prepare(self, edits):
-        matte, strokes = edits.cutout.matte_png, edits.repair_strokes
-        if not matte and not strokes:
+        matte, strokes = edits.cutout.matte_key(), edits.repair_strokes
+        if not edits.cutout.matte_png and not strokes:
             return self.original
         with self._lock:
             image = self._image
@@ -289,7 +289,7 @@ def _prepare_image(
     if cache is not None:
         if cache.original is not original or cache.preview != preview:
             raise ValueError("预览缓存与当前图片或分辨率不匹配。")
-        geometry = (edits.rotation, edits.crop, edits.geometry, edits.repair_strokes, edits.cutout.matte_png)
+        geometry = (edits.rotation, edits.crop, edits.geometry, edits.repair_strokes, edits.cutout.matte_key())
         key = (geometry, edits.denoise, edits.dehaze)
         (composed, denoised, dehazed), scale = cache.reuse(key)
     if dehazed is not None:
@@ -316,7 +316,7 @@ def render_image(
 ) -> tuple[np.ndarray, int]:
     image, scale = _prepare_image(original, edits, preview, preview_cache)
     rgb = _rgb(image)
-    alpha_key = edits.rotation, edits.crop, edits.geometry, edits.cutout.matte_png
+    alpha_key = edits.rotation, edits.crop, edits.geometry, edits.cutout.matte_key()
     colors = _extend_colors(image, rgb, preview_cache, alpha_key) if edits.smooth or edits.sharpen else rgb
     colors = apply_tone(colors, edits.tone)
     colors = apply_image_filter(colors, edits.image_filter)

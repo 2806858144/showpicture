@@ -7,6 +7,7 @@ from .adjustments import ToneSettings, apply_tone
 
 MASK_NAMES = {"radial": "径向蒙版", "linear": "线性渐变"}
 MIN_MASK_EXTENT = 0.015
+LOCAL_TONE_FIELDS = ("exposure", "contrast", "highlights", "shadows", "temperature", "saturation")
 
 
 @dataclass(frozen=True)
@@ -20,12 +21,16 @@ class LocalMask:
     exposure: int = 0
     temperature: int = 0
     saturation: int = 0
+    visible: bool = True
+    contrast: int = 0
+    highlights: int = 0
+    shadows: int = 0
 
     def is_valid(self) -> bool:
         if self.kind not in MASK_NAMES or not all(0 <= value <= 1 for value in self.center):
             return False
         if not 0 <= self.feather <= 100 or not all(
-            -100 <= value <= 100 for value in (self.exposure, self.temperature, self.saturation)
+            -100 <= getattr(self, field) <= 100 for field in LOCAL_TONE_FIELDS
         ):
             return False
         if self.kind == "radial":
@@ -34,6 +39,14 @@ class LocalMask:
             abs(vector) <= min(center, 1 - center) + 1e-9
             for center, vector in zip(self.center, self.extent)
         )
+
+
+MASK_PRESETS = (
+    ("中心聚焦 / 暗角", LocalMask(extent=(0.53, 0.55), feather=82, inverted=True, exposure=-27)),
+    ("天空压暗", LocalMask(kind="linear", center=(0.5, 0.22), extent=(0.0, 0.20),
+                        feather=88, exposure=-30, temperature=-10)),
+    ("主体提亮", LocalMask(extent=(0.30, 0.40), feather=76, exposure=26)),
+)
 
 
 def mask_weights(mask: LocalMask, width: int, height: int, aspect: float,
@@ -56,7 +69,7 @@ def mask_weights(mask: LocalMask, width: int, height: int, aspect: float,
 
 
 def apply_local_tone(image: np.ndarray, masks: tuple[LocalMask, ...], frame_size: tuple[int, int]) -> np.ndarray:
-    active = [mask for mask in masks if mask.exposure or mask.temperature or mask.saturation]
+    active = [mask for mask in masks if mask.visible and any(getattr(mask, field) for field in LOCAL_TONE_FIELDS)]
     if not active:
         return image
     result = image.copy()
@@ -65,7 +78,7 @@ def apply_local_tone(image: np.ndarray, masks: tuple[LocalMask, ...], frame_size
     # Process strips to bound temporary arrays when exporting a large image.
     tile_height = max(1, min(128, 262144 // width))
     for mask in active:
-        tone = ToneSettings(exposure=mask.exposure, temperature=mask.temperature, saturation=mask.saturation)
+        tone = ToneSettings(**{field: getattr(mask, field) for field in LOCAL_TONE_FIELDS})
         for top in range(0, height, tile_height):
             bottom = min(top + tile_height, height)
             alpha = mask_weights(mask, width, height, aspect, top, bottom)[..., None]

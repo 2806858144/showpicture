@@ -8,7 +8,7 @@ from cutout.matte import CutoutSettings
 from detail.repair import RepairStroke
 from editor.draft_session import DraftSession
 from editor.pipeline import EditSettings
-from fileio.drafts import load_draft, save_draft
+from fileio.drafts import DRAFT_VERSION, load_draft, save_draft
 from overlay.annotations import TextSettings
 from tone.adjustments import ToneSettings
 from tone.local import LocalMask
@@ -17,7 +17,8 @@ from tone.local import LocalMask
 MODERN_EDITS = EditSettings(
     crop=(0.15, 0.1, 0.85, 0.9), crop_ratio=(2, 3), tone=ToneSettings(exposure=17),
     texts=(TextSettings(content="草稿文字", visible=False),),
-    local_masks=(LocalMask(exposure=21),), repair_strokes=(RepairStroke(((0.5, 0.5),), 39),),
+    local_masks=(LocalMask(exposure=21, contrast=18, highlights=-12, shadows=10, visible=False),),
+    repair_strokes=(RepairStroke(((0.5, 0.5),), 39),),
     cutout=CutoutSettings(color=(12, 67, 198)),
 )
 
@@ -26,7 +27,7 @@ def write_draft(path, payload):
     path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
 
-@pytest.mark.parametrize("version", [1, 2, 3, 4, 5])
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6, 7, DRAFT_VERSION])
 def test_load_draft_versions(tmp_path, version):
     source = tmp_path / "原图.png"
     draft = tmp_path / "测试.showpicture"
@@ -35,12 +36,21 @@ def test_load_draft_versions(tmp_path, version):
     if version == 1:
         del fields["local_masks"]
         expected = replace(expected, local_masks=())
+    elif version <= 7:
+        for field in ("visible", "contrast", "highlights", "shadows"):
+            del fields["local_masks"][0][field]
+        expected = replace(expected, local_masks=(LocalMask(exposure=21),))
     if version <= 2:
         del fields["repair_strokes"]
         expected = replace(expected, repair_strokes=())
+    elif version <= 6:
+        del fields["repair_strokes"][0]["algorithm"]
     if version <= 3:
         del fields["cutout"]
         expected = replace(expected, cutout=CutoutSettings())
+    elif version <= 5:
+        del fields["cutout"]["edge_shift"]
+        del fields["cutout"]["feather"]
     if version <= 4:
         del fields["crop_ratio"]
         del fields["texts"][0]["visible"]
@@ -52,21 +62,26 @@ def test_load_draft_versions(tmp_path, version):
 @pytest.mark.parametrize(("field", "value"), [
     ("crop", [0.8, 0.1, 0.7, 0.9]),
     ("crop_ratio", [2, 5]),
-    ("repair_strokes", [{"points": [[1.2, 0.5]], "diameter": 27}]),
-    ("cutout", {"matte_png": "", "color": [10, 20, 256]}),
+    ("repair_strokes", [{"points": [[1.2, 0.5]], "diameter": 27, "algorithm": "ns"}]),
+    ("repair_strokes", [{"points": [[0.5, 0.5]], "diameter": 27, "algorithm": "other"}]),
+    ("cutout", {**asdict(CutoutSettings()), "color": [10, 20, 256]}),
+    ("cutout", {**asdict(CutoutSettings()), "edge_shift": 13}),
+    ("cutout", {**asdict(CutoutSettings()), "feather": -1}),
     ("local_masks", [{**asdict(LocalMask()), "extent": [0, 0]}]),
+    ("local_masks", [{**asdict(LocalMask()), "visible": 1}]),
+    ("local_masks", [{**asdict(LocalMask()), "contrast": 101}]),
     ("tone", {**asdict(ToneSettings()), "curve": [0, 50, 90, 200, 260]}),
 ])
 def test_reject_invalid_edit_parameters(tmp_path, field, value):
     edits = asdict(EditSettings())
     edits[field] = value
     draft = tmp_path / "bad.showpicture"
-    write_draft(draft, {"version": 5, "source": "input.png", "edits": edits})
+    write_draft(draft, {"version": DRAFT_VERSION, "source": "input.png", "edits": edits})
     with pytest.raises(ValueError, match="编辑参数无效"):
         load_draft(draft)
 
 
-@pytest.mark.parametrize("version", [0, 6, True, "5"])
+@pytest.mark.parametrize("version", [0, DRAFT_VERSION + 1, True, "5"])
 def test_reject_invalid_draft_versions(tmp_path, version):
     draft = tmp_path / "bad.showpicture"
     write_draft(draft, {"version": version, "source": "input.png", "edits": asdict(EditSettings())})

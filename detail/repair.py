@@ -6,30 +6,33 @@ import numpy as np
 
 MAX_BRUSH_DIAMETER = 300
 REPAIR_SAMPLE_DIAMETER = 96
+DEFAULT_REPAIR_ALGORITHM = "ns"
+REPAIR_ALGORITHMS = {"ns": cv2.INPAINT_NS, "telea": cv2.INPAINT_TELEA}
 
 
 @dataclass(frozen=True)
 class RepairStroke:
     points: tuple[tuple[float, float], ...]
     diameter: int
+    algorithm: str = DEFAULT_REPAIR_ALGORITHM
 
     def is_valid(self) -> bool:
-        return (1 <= self.diameter <= MAX_BRUSH_DIAMETER and bool(self.points)
+        return (self.algorithm in REPAIR_ALGORITHMS and 1 <= self.diameter <= MAX_BRUSH_DIAMETER and bool(self.points)
                 and all(0 <= x <= 1 and 0 <= y <= 1 for x, y in self.points))
 
 
-def _repair_region(region, mask, covered, diameter, radius):
+def _repair_region(region, mask, covered, diameter, radius, method):
     if diameter <= REPAIR_SAMPLE_DIAMETER:
-        return cv2.inpaint(region, mask, radius, cv2.INPAINT_NS)
+        return cv2.inpaint(region, mask, radius, method)
     height, width = mask.shape
     scale = REPAIR_SAMPLE_DIAMETER / diameter
     size = max(1, round(width * scale)), max(1, round(height * scale))
     small_mask = cv2.resize(mask, size, interpolation=cv2.INTER_AREA)
     small_mask = (small_mask > 0).astype(np.uint8) * 255
     if small_mask.all():
-        return cv2.inpaint(region, mask, 7, cv2.INPAINT_NS)
+        return cv2.inpaint(region, mask, 7, method)
     sample = cv2.resize(region, size, interpolation=cv2.INTER_AREA)
-    fixed = cv2.inpaint(sample, small_mask, max(2, round(radius * scale)), cv2.INPAINT_NS)
+    fixed = cv2.inpaint(sample, small_mask, max(2, round(radius * scale)), method)
     result = cv2.resize(fixed, (width, height), interpolation=cv2.INTER_LINEAR)
 
     # Feather at the brush boundary. Keep nearby detail only where it agrees with untouched pixels.
@@ -72,6 +75,6 @@ def repair_spots(original: np.ndarray, strokes: tuple[RepairStroke, ...]) -> np.
         covered = mask != 0
         if covered.all():
             continue
-        repaired = _repair_region(region, mask, covered, stroke.diameter, radius)
+        repaired = _repair_region(region, mask, covered, stroke.diameter, radius, REPAIR_ALGORITHMS[stroke.algorithm])
         region[covered] = repaired[covered]
     return result

@@ -8,7 +8,8 @@ from typing import get_args, get_origin
 
 from PySide6.QtCore import QByteArray
 
-from cutout.matte import decode_matte
+from cutout.matte import EDGE_SHIFT_LIMIT, FEATHER_LIMIT, decode_matte
+from detail.repair import DEFAULT_REPAIR_ALGORITHM
 from editor.i18n import tr
 from editor.pipeline import EditSettings
 from geometry.operations import CROP_RATIOS
@@ -18,7 +19,7 @@ from .images import save_encoded
 
 DRAFT_SUFFIX = ".showpicture"
 DRAFT_FILTER = f"ShowPicture 草稿 (*{DRAFT_SUFFIX})"
-DRAFT_VERSION = 5
+DRAFT_VERSION = 8
 
 
 def save_draft(path: Path, source: Path, edits: EditSettings) -> None:
@@ -65,6 +66,19 @@ def load_draft(path: Path) -> tuple[Path, EditSettings]:
                     for layer in texts:
                         if isinstance(layer, dict):
                             layer.setdefault("visible", True)
+            if data["version"] <= 5 and isinstance(cutout := saved_edits.get("cutout"), dict):
+                cutout.setdefault("edge_shift", 0)
+                cutout.setdefault("feather", 0)
+            if data["version"] <= 6 and isinstance(strokes := saved_edits.get("repair_strokes"), list):
+                for stroke in strokes:
+                    if isinstance(stroke, dict):
+                        stroke.setdefault("algorithm", DEFAULT_REPAIR_ALGORITHM)
+            if data["version"] <= 7 and isinstance(masks := saved_edits.get("local_masks"), list):
+                for mask in masks:
+                    if isinstance(mask, dict):
+                        mask.setdefault("visible", True)
+                        for field in ("contrast", "highlights", "shadows"):
+                            mask.setdefault(field, 0)
         edits = _decode(saved_edits, EditSettings)
         _validate_edits(edits)
     except (KeyError, ValueError) as error:
@@ -111,6 +125,8 @@ def _validate_edits(edits: EditSettings) -> None:
     if not all(stroke.is_valid() for stroke in edits.repair_strokes):
         raise ValueError
     if edits.cutout.color is not None and not all(0 <= channel <= 255 for channel in edits.cutout.color):
+        raise ValueError
+    if abs(edits.cutout.edge_shift) > EDGE_SHIFT_LIMIT or not 0 <= edits.cutout.feather <= FEATHER_LIMIT:
         raise ValueError
     if edits.cutout.matte_png:
         decode_matte(edits.cutout.matte_png)

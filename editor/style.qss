@@ -56,6 +56,136 @@ QLabel#panelHeading {
     font-size: 9pt;
     font-weight: 700;
 }
+QFrame#cutoutCard, QFrame#repairCard, QFrame#localToneCard {
+    background: $text_card;
+    border: 1px solid $panel_card_border;
+    border-radius: 9px;
+}
+QFrame#cutoutCard QWidget, QFrame#repairCard QWidget {
+    background: transparent;
+}
+QFrame#cutoutCard QPushButton {
+    background: $control;
+    border: 1px solid $border;
+}
+QFrame#cutoutCard QPushButton:enabled:hover, QFrame#cutoutCard QPushButton:focus {
+    background: $hover;
+}
+QFrame#cutoutCard QPushButton:disabled {
+    background: $disabled_surface;
+}
+QToolButton#cutoutSwatch {
+    color: $muted;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    font-size: 8.25pt;
+    padding: 4px 0;
+}
+QToolButton#cutoutSwatch:enabled:hover, QToolButton#cutoutSwatch:focus {
+    background: $hover;
+    color: $text;
+}
+QToolButton#cutoutSwatch:checked {
+    background: $text_selected;
+    border-color: $accent;
+    color: $text_selected_label;
+}
+QToolButton#cutoutSwatch:disabled:!checked {
+    color: $disabled_text;
+}
+QFrame#cutoutCard QLabel#cutoutStatus {
+    color: $text;
+    background: $control;
+    border-radius: 9px;
+    padding: 5px 8px;
+    font-size: 9pt;
+    font-weight: 600;
+}
+QFrame#cutoutCard QLabel#cutoutStatus[ready="true"] {
+    color: $text_selected_label;
+    background: $text_selected;
+}
+QLabel#cutoutHint {
+    color: $muted;
+    font-size: 9pt;
+}
+QFrame#cutoutCard QLabel#cutoutMatte {
+    background: $canvas;
+    border: 1px solid $panel_card_border;
+    color: $muted;
+    border-radius: 6px;
+}
+QFrame#repairCard QPushButton#repairPreset, QFrame#repairCard QPushButton#repairAlgorithm,
+QFrame#repairCard QPushButton#repairAction {
+    background: $control;
+    border: 1px solid $border;
+    padding: 5px 6px;
+}
+QFrame#repairCard QPushButton#repairPreset {
+    border-radius: 11px;
+    font-size: 9pt;
+}
+QFrame#repairCard QPushButton#repairPreset:enabled:hover, QFrame#repairCard QPushButton#repairPreset:focus,
+QFrame#repairCard QPushButton#repairAlgorithm:enabled:hover, QFrame#repairCard QPushButton#repairAlgorithm:focus,
+QFrame#repairCard QPushButton#repairAction:enabled:hover, QFrame#repairCard QPushButton#repairAction:focus {
+    background: $hover;
+}
+QFrame#repairCard QPushButton#repairPreset:checked, QFrame#repairCard QPushButton#repairAlgorithm:checked {
+    background: $text_selected;
+    color: $text_selected_label;
+    border-color: $accent;
+}
+QFrame#repairCard QPushButton#repairPreset:disabled, QFrame#repairCard QPushButton#repairAlgorithm:disabled,
+QFrame#repairCard QPushButton#repairAction:disabled {
+    color: $disabled_text;
+    background: $disabled_surface;
+}
+QFrame#repairCard QLabel#repairCount {
+    color: $text;
+    font-weight: 700;
+}
+QFrame#repairCard QLabel#repairHelp {
+    color: $muted;
+    font-size: 9pt;
+}
+QFrame#repairCard QLabel#repairShortcutKey {
+    color: $text;
+    background: $control;
+    border: 1px solid $border;
+    border-radius: 4px;
+    padding: 2px 5px;
+    font-size: 8.25pt;
+}
+QFrame#localToneCard QLabel, QFrame#localToneCard SliderRow, QFrame#localToneCard CheckBox,
+QPushButton#maskCreateCard QLabel {
+    background: transparent;
+}
+QPushButton#maskCreateCard, QPushButton#localMaskAction {
+    background: $control;
+    border: 1px solid $border;
+    border-radius: 7px;
+}
+QPushButton#maskCreateCard {
+    padding: 0;
+}
+QPushButton#localMaskAction {
+    padding: 6px 7px;
+}
+QPushButton#maskCreateCard:enabled:hover, QPushButton#maskCreateCard:focus,
+QPushButton#localMaskAction:enabled:hover, QPushButton#localMaskAction:focus {
+    background: $hover;
+    border-color: $accent;
+}
+QPushButton#localMaskAction:disabled {
+    background: $disabled_surface;
+}
+QPushButton#maskCreateCard QLabel#maskCreateTitle {
+    font-weight: 700;
+}
+QLabel#maskHelp {
+    color: $muted;
+    font-size: 9pt;
+}
 QPlainTextEdit#canvasTextInput, QPlainTextEdit#canvasTextInput QWidget#qt_scrollarea_viewport {
     background: transparent;
     border: 0;
@@ -93,25 +223,25 @@ QWidget#canvasTextActions {
     font-size: 10.5pt;
     font-weight: 700;
 }
-#textEditor QListWidget#textLayerList {
+#textEditor QListWidget#textLayerList, #localTonePanel QListWidget#localMaskList {
     background: $text_field;
     border: none;
     border-radius: 8px;
     outline: 0;
 }
-#textEditor QListWidget#textLayerList::item {
+#textEditor QListWidget#textLayerList::item, #localTonePanel QListWidget#localMaskList::item {
     color: $text;
     padding: 5px 7px;
     border-radius: 5px;
 }
-#textEditor QListWidget#textLayerList::item:selected {
+#textEditor QListWidget#textLayerList::item:selected, #localTonePanel QListWidget#localMaskList::item:selected {
     background: $text_selected;
     color: $text_selected_label;
 }
-#textEditor QListWidget#textLayerList::item:hover:!selected {
+#textEditor QListWidget#textLayerList::item:hover:!selected, #localTonePanel QListWidget#localMaskList::item:hover:!selected {
     background: $text_field_hover;
 }
-#textEditor QListWidget#textLayerList::item:focus:!selected {
+#textEditor QListWidget#textLayerList::item:focus:!selected, #localTonePanel QListWidget#localMaskList::item:focus:!selected {
     background: $text_field_hover;
 }
 #textEditor QPushButton, #textEditor QSpinBox, #textEditor QPlainTextEdit {
@@ -436,14 +566,14 @@ QCheckBox:focus {
     background: $hover;
     border-radius: 4px;
 }
-QCheckBox::indicator, QListWidget#textLayerList::indicator {
+QCheckBox::indicator, QListWidget#textLayerList::indicator, QListWidget#localMaskList::indicator {
     width: 14px;
     height: 14px;
     border: none;
     border-radius: 4px;
     background: $track;
 }
-QCheckBox::indicator:checked, QListWidget#textLayerList::indicator:checked {
+QCheckBox::indicator:checked, QListWidget#textLayerList::indicator:checked, QListWidget#localMaskList::indicator:checked {
     background: $accent;
 }
 QMenu, QComboBox QAbstractItemView {
