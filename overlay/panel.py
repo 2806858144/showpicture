@@ -472,7 +472,7 @@ class OverlayPanel(QWidget):
         self.size_input.setToolTip("字号以图片短边的百分比计算")
         self.opacity_input = self.number(defaults.opacity, 1, 100, "不透明度")
         self.opacity_input.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
-        self.opacity_input.setToolTip("输入不透明度，或用方向键微调")
+        self.opacity_input.setToolTip("输入不透明度")
         controls = QHBoxLayout()
         columns = (("字号", (self.stepper(self.size_input, "字号"),)),
                    ("颜色与不透明度", (self.color_button, self.opacity_input)))

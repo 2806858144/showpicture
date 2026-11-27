@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 from .dropdown_motion import NativeDropdownMotion, without_native_effect
 from .i18n import describe
 from .liquid_glass import GlassPane, MENU_GLASS, glass_enabled
+from .shortcut_bindings import shortcut_matches
 from .theme import DARK
 
 
@@ -359,7 +360,7 @@ class CompareButton(QToolButton):
             self.setToolTip("同构图对比（分割对比）\n拖动分割线，左侧修前，右侧修后")
         else:
             self.setAccessibleName("查看完整原图")
-            self.setToolTip("查看完整原图（含裁剪前画幅）\n按住按钮或空格键，松开返回编辑效果")
+            self.setToolTip("按住查看完整原图，松开返回编辑效果。")
         self.setFixedSize(32, 32)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.comparing = False
@@ -533,7 +534,7 @@ class ParameterValue(QDoubleSpinBox):
         return super().eventFilter(watched, event)
 
     def keyPressEvent(self, event) -> None:
-        if event.key() == Qt.Key.Key_Escape:
+        if shortcut_matches(self, "cancel_value", event):
             self.lineEdit().setText(self.textFromValue(self.value()) + self.suffix())
             self.selectAll()
             event.accept()

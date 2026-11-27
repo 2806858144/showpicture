@@ -9,6 +9,7 @@ from overlay.annotations import TEXT_MAX_SIZE, annotation_coordinates, annotatio
 from tone.local_canvas import LocalMaskOverlay
 
 from .i18n import tr
+from .shortcut_bindings import TEXT_NUDGES, shortcut_matches, shortcut_modifier
 from .widgets import ImageCanvas
 
 
@@ -35,11 +36,7 @@ class PreviewCanvas(ImageCanvas):
     MIN_ZOOM = 0.02
     MAX_ZOOM = 16.0
     ZOOM_STEP = 1.25
-    ADJUSTMENT_KEYS = {
-        Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0),
-        Qt.Key.Key_Up: (0, -1), Qt.Key.Key_Down: (0, 1),
-    }
-    ANNOTATION_HELP = "拖动文字移动，拖动角点调整字号。方向键微调，按住 Shift 加大步长，Delete 删除。滚轮缩放。"
+    ANNOTATION_HELP = "拖动文字移动，拖动角点调整字号。滚轮缩放。"
 
     resolution_changed = Signal()
     zoom_changed = Signal()
@@ -311,10 +308,10 @@ class PreviewCanvas(ImageCanvas):
                 if event.reason() not in (Qt.FocusReason.ActiveWindowFocusReason, Qt.FocusReason.PopupFocusReason):
                     self.finish_inline()
             elif event.type() == QEvent.Type.KeyPress:
-                if event.key() == Qt.Key.Key_Escape:
+                if shortcut_matches(self, "text_cancel", event):
                     self.finish_inline(cancel=True)
                     return True
-                if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                if shortcut_matches(self, "text_commit", event):
                     self.finish_inline()
                     return True
         return super().eventFilter(watched, event)
@@ -474,7 +471,7 @@ class PreviewCanvas(ImageCanvas):
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
             return
         if self.repair.active:
-            if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            if shortcut_modifier(self, "pan_repair", event.modifiers()):
                 if self.zoom is not None:
                     self.repair.hover = None
                     self.drag = event.position()
@@ -631,8 +628,7 @@ class PreviewCanvas(ImageCanvas):
         super().leaveEvent(event)
 
     def keyPressEvent(self, event):
-        key = event.key()
-        if key == Qt.Key.Key_Escape and self.repair.points:
+        if self.repair.points and shortcut_matches(self, "cancel_repair", event):
             self.cancel_repair()
             event.accept()
             return
@@ -640,17 +636,16 @@ class PreviewCanvas(ImageCanvas):
         if (index is not None and self.inline_index is None and self.show_annotations and not self.split_mode
                 and not self.picking and not self.repair.active and not self.local_mask_active()
                 and self.annotation_drag is None and self.annotation_resize is None and not self.source_size.isEmpty()):
-            modifiers = event.modifiers()
-            if key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and modifiers == Qt.KeyboardModifier.NoModifier:
+            if shortcut_matches(self, "text_delete", event):
                 if not event.isAutoRepeat():
                     self.text_delete_requested.emit()
                 event.accept()
                 return
-            direction = self.ADJUSTMENT_KEYS.get(key)
-            if direction is not None and modifiers in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier):
-                self.nudge_annotation(index, direction, 10 if modifiers == Qt.KeyboardModifier.ShiftModifier else 1)
-                event.accept()
-                return
+            for code, (direction, step) in TEXT_NUDGES.items():
+                if shortcut_matches(self, code, event):
+                    self.nudge_annotation(index, direction, step)
+                    event.accept()
+                    return
         super().keyPressEvent(event)
 
     def nudge_annotation(self, index, direction, step):

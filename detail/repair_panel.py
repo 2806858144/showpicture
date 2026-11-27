@@ -2,7 +2,7 @@ from math import sqrt
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QButtonGroup, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from editor.i18n import tr
 from editor.widgets import SliderRow, panel_heading
@@ -126,23 +126,6 @@ class RepairPanel(QWidget):
         instruction.setObjectName("repairHelp")
         instruction.setWordWrap(True)
         tips.addWidget(instruction)
-        shortcuts = QGridLayout()
-        shortcuts.setHorizontalSpacing(8)
-        shortcuts.setVerticalSpacing(4)
-        for row, (keys, caption) in enumerate((
-            ("Shift + 拖动", "放大后平移画布"),
-            ("Ctrl+Z", "撤销上一步编辑"),
-            ("Esc", "取消当前笔迹"),
-        )):
-            key = QLabel(keys)
-            key.setObjectName("repairShortcutKey")
-            detail = QLabel(caption)
-            detail.setObjectName("repairHelp")
-            detail.setWordWrap(True)
-            shortcuts.addWidget(key, row, 0, Qt.AlignmentFlag.AlignLeft)
-            shortcuts.addWidget(detail, row, 1)
-        shortcuts.setColumnStretch(1, 1)
-        tips.addLayout(shortcuts)
         layout.addWidget(card)
         layout.addStretch()
 

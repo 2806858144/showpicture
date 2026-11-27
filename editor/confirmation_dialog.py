@@ -60,7 +60,7 @@ class ConfirmationDialog(QDialog):
     OPEN_DURATION = 400
     CLOSE_DURATION = 200
 
-    def __init__(self, parent, title, message, labels, *, default):
+    def __init__(self, parent, title, message, labels, *, default, content=None):
         super().__init__(parent, Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setWindowModality(Qt.WindowModality.WindowModal)
@@ -77,10 +77,13 @@ class ConfirmationDialog(QDialog):
         heading.setTextFormat(Qt.TextFormat.PlainText)
         heading.setObjectName("settingsTitle")
         layout.addWidget(heading)
-        body = QLabel(message)
-        body.setTextFormat(Qt.TextFormat.PlainText)
-        body.setWordWrap(True)
-        layout.addWidget(body)
+        if message:
+            body = QLabel(message)
+            body.setTextFormat(Qt.TextFormat.PlainText)
+            body.setWordWrap(True)
+            layout.addWidget(body)
+        if content is not None:
+            layout.addWidget(content)
         buttons = QDialogButtonBox()
         for choice, text in labels.items():
             buttons.addButton(choice).setText(text)

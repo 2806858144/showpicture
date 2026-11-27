@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 from .i18n import tr
 from .liquid_glass import GLASS_MODES
 from .settings_page import SettingsChevron, SettingsHeader, SettingsPopover, SettingsRow
+from .shortcut_bindings import COLOR_NUDGES, shortcut_matches
 from .theme import ACCENTS, COLOR_STYLES, DARK, THEME_MODES, luminance, normalize_accent, theme_colors
 from .theme_preview import ThemePreview
 from .theme_transition import ease_out_curve, motion_enabled, paint_moon, paint_sun, spring_position
@@ -224,13 +225,12 @@ class ColorField(QWidget):
             self.update_point(event.position())
 
     def keyPressEvent(self, event):
-        direction = {Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0),
-                     Qt.Key.Key_Up: (0, 1), Qt.Key.Key_Down: (0, -1)}.get(event.key())
-        if direction is None:
-            super().keyPressEvent(event)
-            return
-        step = 0.10 if event.modifiers() & Qt.KeyboardModifier.ShiftModifier else 0.02
-        self.change(self.saturation + direction[0] * step, self.value + direction[1] * step)
+        for code, (direction, step) in COLOR_NUDGES.items():
+            if shortcut_matches(self, code, event):
+                self.change(self.saturation + direction[0] * step, self.value + direction[1] * step)
+                event.accept()
+                return
+        super().keyPressEvent(event)
 
 
 class ColorDrawer(QWidget):
@@ -507,12 +507,12 @@ class ColorDrawer(QWidget):
                 return True
         if event.type() != QEvent.Type.KeyPress:
             return False
-        if event.key() == Qt.Key.Key_Escape:
+        if shortcut_matches(self, "color_dismiss", event):
             self.dismiss()
             return True
         if self.closing:
             return True
-        if watched is self.handle and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+        if watched is self.handle and shortcut_matches(self, "color_resize", event):
             self.cycle_detent()
             return True
         if event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):

@@ -6,7 +6,7 @@ from PySide6.QtCore import (
     QEasingCurve, QEvent, QPointF, QPropertyAnimation, QSettings, QSignalBlocker, QSize, QThreadPool, QTimer, Qt,
     QVariantAnimation,
 )
-from PySide6.QtGui import QColor, QImage, QKeySequence, QPalette, QPixmap
+from PySide6.QtGui import QColor, QImage, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractSpinBox, QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
     QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
@@ -45,6 +45,8 @@ from .pipeline import (
 )
 from .preview_cache import PreviewCache
 from .settings_page import SettingsPage
+from .shortcut_bindings import ShortcutBindings, TEXT_NUDGES
+from .shortcut_page import ShortcutPage
 from .theme import (
     COLOR_STYLES, DEFAULT_ACCENT, DEFAULT_COLOR_STYLE, STYLESHEET, THEME_MODES,
     apply_window_caption, normalize_accent, theme_colors,
@@ -71,6 +73,7 @@ class EditorWindow(QMainWindow):
         super().__init__()
         self.setAcceptDrops(True)
         self.preferences = QSettings("ShowPicture", "ShowPicture")
+        self.keymap = ShortcutBindings(self.preferences, self)
         self.liquid_glass = LiquidGlass(self, self.preferences.value("liquidGlass", "off", type=str))
         set_language("zh_CN")
         self.language = "zh_CN"
@@ -103,7 +106,7 @@ class EditorWindow(QMainWindow):
         self.preview_pending = False
         self.preview_error = ""
         self.file_message = None
-        self.compare_key_held = False
+        self.compare_key_held = None
         self.closing = False
         self.confirmation = None
         self.edit_history = EditHistory()
@@ -136,6 +139,10 @@ class EditorWindow(QMainWindow):
         self.theme_page.pure_black_requested.connect(lambda pure: self.apply_theme(self.theme_mode, pure_black=pure))
         self.theme_page.glass_requested.connect(self.apply_glass_mode)
         self.workspace.set_theme_route(self.tools, self.theme_page)
+        self.shortcut_page = ShortcutPage(self.keymap)
+        self.shortcut_page.header.back_requested.connect(lambda: self.show_settings_page(self.tools))
+        self.tools.shortcuts_requested.connect(lambda: self.show_settings_page(self.shortcut_page))
+        self.workspace.addWidget(self.shortcut_page)
         self.workspace.currentChanged.connect(self.activate_workspace_page)
         QApplication.instance().installEventFilter(self)
         self.theme_fade = ThemeFade(self)
@@ -178,25 +185,24 @@ class EditorWindow(QMainWindow):
         file_menu = AnimatedMenuBarMenu("文件", menu_bar)
         menu_bar.addMenu(file_menu)
         self.open_action = file_menu.addAction("打开图片", self.open_image)
-        self.open_action.setShortcut(QKeySequence.StandardKey.Open)
-        self.open_shortcut = self.open_action.shortcut().toString(QKeySequence.SequenceFormat.NativeText)
+        self.keymap.bind_action("open_image", self.open_action)
         file_menu.addAction("打开草稿…", self.open_draft)
         self.save_draft_action = file_menu.addAction("保存草稿", self.save_draft)
-        self.save_draft_action.setShortcut(QKeySequence.StandardKey.Save)
+        self.keymap.bind_action("save_draft", self.save_draft_action)
         file_menu.addSeparator()
         self.export_action = file_menu.addAction("导出图片…", self.export_image)
-        self.export_action.setShortcut(QKeySequence("Ctrl+Shift+S"))
+        self.keymap.bind_action("export_image", self.export_action)
         self.batch_export_action = file_menu.addAction("批量导出…", self.open_batch_export)
         file_menu.addSeparator()
         self.enqueue_action = file_menu.addAction("加入导出队列", self.enqueue_current_image)
-        self.enqueue_action.setShortcut(QKeySequence("Ctrl+Shift+E"))
+        self.keymap.bind_action("enqueue", self.enqueue_action)
         self.export_queue_action = file_menu.addAction("导出队列…", self.open_export_queue)
         edit_menu = AnimatedMenuBarMenu("编辑", menu_bar)
         menu_bar.addMenu(edit_menu)
         self.undo_action = edit_menu.addAction("撤销", self.undo)
-        self.undo_action.setShortcut(QKeySequence("Ctrl+Z"))
+        self.keymap.bind_action("undo", self.undo_action)
         self.redo_action = edit_menu.addAction("重做", self.redo)
-        self.redo_action.setShortcuts([QKeySequence("Ctrl+Shift+Z"), QKeySequence("Ctrl+Y")])
+        self.keymap.bind_action("redo", self.redo_action)
         edit_menu.addSeparator()
         self.copy_parameters_action = edit_menu.addAction("复制编辑参数…", self.copy_parameters)
         self.paste_parameters_action = edit_menu.addAction("粘贴编辑参数", self.paste_parameters)
@@ -609,8 +615,8 @@ class EditorWindow(QMainWindow):
         self.tool_navigation.refresh(self.colors)
         self.sidebar_toggle.update_hint()
         self.update_theme_controls()
-        self.open_button.setToolTip(tr("打开图片（{shortcut}）", shortcut=self.open_shortcut))
-        self.canvas.placeholder = tr("拖入一张图片，或按 {shortcut} 打开", shortcut=self.open_shortcut)
+        self.open_button.setToolTip(tr("打开图片"))
+        self.canvas.placeholder = tr("拖入一张图片，或点击「打开图片」")
         self.canvas.retranslate()
         self.canvas.update()
         self.tone.hue_name.setText(self.tone.hue_group.checkedButton().accessibleName())
@@ -726,6 +732,7 @@ class EditorWindow(QMainWindow):
     def update_theme_controls(self):
         self.theme_button.set_appearance(self.theme_name, self.colors["text"], automatic=self.theme_mode == "auto")
         self.tools.set_appearance(self.language, self.colors)
+        self.shortcut_page.set_appearance(self.colors)
         self.theme_page.set_appearance(
             self.theme_mode, self.theme_accent, self.colors, self.theme_color_style, self.theme_pure_black,
             self.liquid_glass.mode,
@@ -882,38 +889,38 @@ class EditorWindow(QMainWindow):
     def eventFilter(self, watched, event) -> bool:
         event_type = event.type()
         if event_type == QEvent.Type.ShortcutOverride and watched is self.text.content:
-            key = QKeySequence(event.keyCombination())
-            if key in self.undo_action.shortcuts() or key in self.redo_action.shortcuts():
+            if self.keymap.matches("undo", event) or self.keymap.matches("redo", event):
                 event.ignore()
                 return True
         if watched is self.history_merge_source:
             if event_type in (QEvent.Type.FocusOut, QEvent.Type.Hide):
                 self.end_history_group()
-            elif (event_type == QEvent.Type.KeyRelease and isinstance(watched, (DefaultSlider, PreviewCanvas))
-                  and event.key() in watched.ADJUSTMENT_KEYS and not event.isAutoRepeat()):
-                self.history_merge_timer.start()
+            elif event_type == QEvent.Type.KeyRelease and not event.isAutoRepeat():
+                if ((isinstance(watched, DefaultSlider) and event.key() in watched.ADJUSTMENT_KEYS)
+                        or (isinstance(watched, PreviewCanvas) and self.keymap.releases(TEXT_NUDGES, event))):
+                    self.history_merge_timer.start()
         if event_type == QEvent.Type.WindowDeactivate and watched is self:
             if self.history_merge_source is not None:
                 self.end_history_group()
-            self.compare_key_held = False
+            self.compare_key_held = None
             self.compare.setDown(False)
             self.update_comparison()
-        if event_type in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and event.key() == Qt.Key.Key_Space:
-            if self.compare_key_held:
+        if event_type in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            if self.compare_key_held == event.key():
                 if event_type == QEvent.Type.KeyRelease and not event.isAutoRepeat():
-                    self.compare_key_held = False
+                    self.compare_key_held = None
                     self.update_comparison()
                 return True
             if (event_type == QEvent.Type.KeyPress and not event.isAutoRepeat()
-                    and event.modifiers() == Qt.KeyboardModifier.NoModifier and self.compare.isEnabled()
+                    and self.compare_key_held is None and self.compare.isEnabled()
                     and isinstance(watched, QWidget) and watched.window() is self
                     and self.workspace.currentWidget() is self.body
-                    and QApplication.activePopupWidget() is None):
+                    and QApplication.activePopupWidget() is None and self.keymap.matches("compare", event)):
                 focus = QApplication.focusWidget()
                 if (focus not in (self.text.layer_list, self.local_tone.layer_list)
                         and not isinstance(focus, (QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox, QComboBox))
                         and (not isinstance(focus, QAbstractButton) or focus is self.compare)):
-                    self.compare_key_held = True
+                    self.compare_key_held = event.key()
                     self.update_comparison()
                     return True
         return super().eventFilter(watched, event)
@@ -1575,7 +1582,7 @@ class EditorWindow(QMainWindow):
         return self.edited_preview.size() == QSize(*output_size(width, height, self.current_edits))
 
     def update_comparison(self) -> None:
-        comparing = self.compare.isEnabled() and (self.compare_key_held or self.compare.isDown())
+        comparing = self.compare.isEnabled() and (self.compare_key_held is not None or self.compare.isDown())
         if comparing == self.compare.comparing:
             return
         self.compare.comparing = comparing

@@ -13,15 +13,26 @@ from .widgets import draw_chevron, draw_color_picker
 
 
 class SettingsIcon(QLabel):
-    def __init__(self, *, language=False):
+    def __init__(self, *, language=False, keyboard=False):
         super().__init__()
         self.language = language
+        self.keyboard = keyboard
         self.color = QColor(DARK["muted"])
         self.setFixedSize(20, 20)
 
     def paintEvent(self, event):
         painter = QPainter(self)
         center = QRectF(self.rect()).center()
+        if self.keyboard:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.translate(center)
+            painter.setPen(QPen(self.color, 1.35, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawRoundedRect(QRectF(-8, -5.5, 16, 11), 2, 2)
+            for x in (-4, 0, 4):
+                for y in (-2, 0):
+                    painter.drawPoint(x, y)
+            painter.drawLine(-3, 3, 3, 3)
+            return
         if not self.language:
             draw_color_picker(painter, center, self.color)
             return
@@ -136,7 +147,9 @@ class SettingsRow(QPushButton):
         self.value = SettingsValueLabel()
         self.animate_value = False
         self.highlight_suppressed = False
-        self.dropdown_highlight = role == "settingsOption" or (isinstance(marker, SettingsChevron) and marker.dropdown)
+        self.keyboard_focus_only = role in ("settingsOption", "shortcutRow") or (
+            isinstance(marker, SettingsChevron) and marker.dropdown
+        )
         self.value.animation.finished.connect(self.update)
         self.value.setObjectName("settingsValue")
         self.mark = marker if marker is not None else QLabel()
@@ -177,7 +190,7 @@ class SettingsRow(QPushButton):
     def paintEvent(self, event):
         if self.highlight_suppressed or self.value.frames:
             return
-        if not self.dropdown_highlight:
+        if not self.keyboard_focus_only:
             super().paintEvent(event)
             return
         option = QStyleOptionButton()
@@ -527,6 +540,7 @@ class SettingsPopover(QWidget):
 class SettingsPage(QWidget):
     back_requested = Signal()
     theme_requested = Signal()
+    shortcuts_requested = Signal()
     language_requested = Signal(str)
 
     def __init__(self):
@@ -559,8 +573,17 @@ class SettingsPage(QWidget):
         rows.addWidget(divider)
         self.theme_icon = SettingsIcon()
         self.theme_row = SettingsRow(leading=self.theme_icon, marker=SettingsChevron())
+        self.theme_row.setProperty("middleRow", True)
         self.theme_row.clicked.connect(self.theme_requested)
         rows.addWidget(self.theme_row)
+        divider = QFrame()
+        divider.setObjectName("settingsDivider")
+        divider.setFixedHeight(1)
+        rows.addWidget(divider)
+        self.shortcuts_icon = SettingsIcon(keyboard=True)
+        self.shortcuts_row = SettingsRow(leading=self.shortcuts_icon, marker=SettingsChevron())
+        self.shortcuts_row.clicked.connect(self.shortcuts_requested)
+        rows.addWidget(self.shortcuts_row)
         content.addWidget(group)
         centered = QHBoxLayout()
         centered.addStretch(1)
@@ -577,7 +600,9 @@ class SettingsPage(QWidget):
         self.header.set_appearance("工具", colors)
         self.language_row.set_labels(tr("语言"), LANGUAGES[language])
         self.theme_row.set_labels(tr("主题"))
-        for icon in (self.language_icon, self.theme_icon, self.language_row.mark, self.theme_row.mark):
+        self.shortcuts_row.set_labels(tr("快捷键管理"))
+        for icon in (self.language_icon, self.theme_icon, self.shortcuts_icon,
+                     self.language_row.mark, self.theme_row.mark, self.shortcuts_row.mark):
             icon.color = QColor(colors["muted"])
             icon.update()
         self.popover.set_appearance(language, colors)

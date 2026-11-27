@@ -148,14 +148,6 @@ QFrame#repairCard QLabel#repairHelp {
     color: $muted;
     font-size: 9pt;
 }
-QFrame#repairCard QLabel#repairShortcutKey {
-    color: $text;
-    background: $control;
-    border: 1px solid $border;
-    border-radius: 4px;
-    padding: 2px 5px;
-    font-size: 8.25pt;
-}
 QFrame#localToneCard QLabel, QFrame#localToneCard SliderRow, QFrame#localToneCard CheckBox,
 QPushButton#maskCreateCard QLabel {
     background: transparent;
@@ -826,6 +818,41 @@ QPushButton#settingsRow[firstRow="true"] {
     border-top-right-radius: 10px;
     border-bottom-left-radius: 0;
     border-bottom-right-radius: 0;
+}
+QPushButton#settingsRow[middleRow="true"] {
+    border-radius: 0;
+}
+QPushButton#shortcutRow {
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    padding: 0;
+    min-height: 41px;
+}
+QPushButton#shortcutRow QLabel, QWidget#shortcutDialogContent {
+    background: transparent;
+}
+QPushButton#shortcutRow:enabled:hover, QPushButton#shortcutRow:focus,
+QPushButton#shortcutClear:enabled:hover, QPushButton#shortcutClear:focus {
+    background: $hover;
+}
+QPushButton#shortcutClear {
+    background: transparent;
+    border: none;
+    color: $muted;
+    padding: 1px 8px;
+    min-height: 26px;
+}
+QFrame#shortcutRecorder {
+    background: $control;
+    border: 1px solid $border;
+    border-radius: 7px;
+}
+QFrame#shortcutRecorder:focus {
+    border-color: $accent;
+}
+QLabel#shortcutConflict {
+    color: $curve_red;
 }
 QPushButton#settingsRow QLabel#settingsRowTitle {
     font-size: 11pt;

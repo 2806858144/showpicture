@@ -4,6 +4,7 @@ from PySide6.QtWidgets import QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QP
 
 from editor.i18n import tr
 from editor.pipeline import FULL_FRAME
+from editor.shortcut_bindings import shortcut_modifier
 from editor.widgets import DropdownBox, ImageCanvas
 from .operations import CROP_RATIOS, crop_bounds
 
@@ -78,7 +79,7 @@ class CropCanvas(ImageCanvas):
         handle = self.handle_at(position)
         if handle is None and not self.image_rect().contains(position):
             return
-        redraw = event.modifiers() & Qt.KeyboardModifier.ShiftModifier
+        redraw = shortcut_modifier(self, "redraw_crop", event.modifiers())
         if handle is None and self.can_move_selection(position) and not redraw:
             handle = (0, 0)
         if redraw:
@@ -291,7 +292,7 @@ class CropDialog(QDialog):
         options.addStretch()
         options.addWidget(self.dimensions)
         layout.addLayout(options)
-        layout.addWidget(QLabel(tr("拖动手柄调整大小，拖动框内移动选区。按住 Shift 拖出新选区。")))
+        layout.addWidget(QLabel(tr("拖动手柄调整大小，拖动框内移动选区。")))
         layout.addWidget(self.canvas, 1)
         layout.addWidget(buttons)
 
