@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
 )
 
 from .i18n import LANGUAGES, tr
+from .liquid_glass import GlassPane, MENU_GLASS, glass_enabled
 from .theme import DARK, mix
 from .theme_transition import ease_out_curve, motion_enabled, softened_pixmap, spring_position
 from .widgets import draw_chevron, draw_color_picker
@@ -290,7 +291,7 @@ class SettingsPopoverEffect(QGraphicsEffect):
             self.drawSource(painter)
             return
         frame = self.sourcePixmap()
-        image = softened_pixmap(frame, popup.content_blur)
+        image = frame if glass_enabled(popup) else softened_pixmap(frame, popup.content_blur)
         offset = popup.target.topLeft()
         origin = popup.rectangle.topLeft() - offset
         painter.save()
@@ -307,7 +308,7 @@ class SettingsPopover(QWidget):
     OPEN_DURATION = 450
     CLOSE_DURATION = 500
 
-    def __init__(self, parent, trigger, labels):
+    def __init__(self, parent, trigger, labels, *, backdrop):
         super().__init__(parent)
         self.trigger = trigger
         self.labels = labels
@@ -325,6 +326,9 @@ class SettingsPopover(QWidget):
         self.content_opacity = 0.0
         self.content_blur = 4.0
         self.outline = QPainterPath()
+        self.radius = MENU_GLASS.radius
+        self.glass = GlassPane(self, lambda: backdrop, MENU_GLASS, bounds=lambda: self.rectangle,
+                               radius=lambda: self.radius)
         self.content = QWidget(self)
         self.content.setObjectName("settingsOptions")
         layout = QVBoxLayout(self.content)
@@ -434,9 +438,10 @@ class SettingsPopover(QWidget):
             self.content_opacity = opacity + (1 - opacity) * amount
             self.content_blur = blur * (1 - amount)
         half_side = min(self.rectangle.width(), self.rectangle.height()) / 2
-        radius = 12 + (half_side - 12) * self.roundness
+        self.radius = 12 + (half_side - 12) * self.roundness
         self.outline = QPainterPath()
-        self.outline.addRoundedRect(self.rectangle, radius, radius)
+        self.outline.addRoundedRect(self.rectangle, self.radius, self.radius)
+        self.glass.invalidate()
         self.effect.update()
         self.update()
 
@@ -444,7 +449,8 @@ class SettingsPopover(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setOpacity(self.shell_opacity)
-        painter.fillPath(self.outline, self.background)
+        if not self.glass.paint(painter):
+            painter.fillPath(self.outline, self.background)
 
     def dismiss(self, code=None, *, restore_focus=True):
         if self.closing or not self.isVisible():
@@ -562,7 +568,7 @@ class SettingsPage(QWidget):
         centered.addStretch(1)
         layout.addLayout(centered)
         layout.addStretch(1)
-        self.popover = SettingsPopover(self, self.language_row, LANGUAGES)
+        self.popover = SettingsPopover(self, self.language_row, LANGUAGES, backdrop=column)
         self.language_row.clicked.connect(self.popover.open)
         self.popover.chosen.connect(self.language_requested)
 

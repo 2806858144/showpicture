@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 
 from .dropdown_motion import NativeDropdownMotion, without_native_effect
 from .i18n import describe
+from .liquid_glass import GlassPane, MENU_GLASS, glass_enabled
 from .theme import DARK
 
 
@@ -131,7 +132,57 @@ def paint_combo_box(painter, option):
     painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
 
 
-class NativeDropdownBox(QComboBox):
+class ComboPopupGlass(QWidget):
+    def __init__(self, owner, popup):
+        super().__init__(popup)
+        self.setObjectName("comboPopupGlass")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.popup = popup
+        self.viewport = owner.view().viewport()
+        self.glass = GlassPane(self, owner.window, MENU_GLASS)
+        popup.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        popup.installEventFilter(self)
+        self.lower()
+        self.hide()
+
+    def prepare(self, enabled):
+        if self.popup.property("glassCombo") != enabled:
+            self.popup.setProperty("glassCombo", enabled)
+            self.popup.style().unpolish(self.popup)
+            self.popup.style().polish(self.popup)
+            view = self.viewport.parentWidget()
+            view.style().unpolish(view)
+            view.style().polish(view)
+            self.viewport.setAutoFillBackground(not enabled)
+        self.setGeometry(self.popup.rect())
+        self.setVisible(enabled)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Resize:
+            self.setGeometry(self.popup.rect())
+        elif event.type() == QEvent.Type.Move:
+            self.glass.invalidate()
+        return False
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        self.glass.paint(painter)
+
+
+class GlassDropdownBox(QComboBox):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.popup_glass = None
+
+    def showPopup(self):
+        if self.count():
+            if self.popup_glass is None:
+                self.popup_glass = ComboPopupGlass(self, self.view().window())
+            self.popup_glass.prepare(glass_enabled(self))
+        super().showPopup()
+
+
+class NativeDropdownBox(GlassDropdownBox):
     def paintEvent(self, event) -> None:
         option = QStyleOptionComboBox()
         self.initStyleOption(option)
@@ -145,7 +196,7 @@ class NativeDropdownBox(QComboBox):
         draw_chevron(painter, QPointF(0, 3.5), color)
 
 
-class DropdownBox(QComboBox):
+class DropdownBox(GlassDropdownBox):
     def __init__(self):
         super().__init__()
         self.popup_motion = None

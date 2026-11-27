@@ -1,11 +1,12 @@
 from PySide6.QtCore import QItemSelectionModel, QRect, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QListView, QListWidget, QListWidgetItem, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
     QToolButton, QWidget,
 )
 
 from .i18n import tr
+from .liquid_glass import GlassPane, LENS_GLASS, RAIL_GLASS
 from .theme import DARK
 
 
@@ -127,8 +128,16 @@ class ToolNavigationDelegate(QStyledItemDelegate):
         self.initStyleOption(item, index)
         icon, label = QIcon(item.icon), item.text
         item.icon, item.text = QIcon(), ""
-        navigation.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, item, painter, navigation)
+        selected = bool(item.state & QStyle.StateFlag.State_Selected)
+        if selected and navigation.lens is not None and navigation.lens.paint(painter, navigation.lens_rect(item.rect)):
+            if navigation.lens.has_foreground:
+                return
+        else:
+            navigation.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, item, painter, navigation)
+        self.paint_foreground(painter, item, icon, label)
 
+    def paint_foreground(self, painter, item, icon, label):
+        navigation = self.parent()
         selected = bool(item.state & QStyle.StateFlag.State_Selected)
         enabled = bool(item.state & QStyle.StateFlag.State_Enabled)
         mode = QIcon.Mode.Disabled if not enabled else QIcon.Mode.Selected if selected else QIcon.Mode.Normal
@@ -151,6 +160,7 @@ class ToolNavigationDelegate(QStyledItemDelegate):
 
 class ToolNavigation(QListWidget):
     tool_requested = Signal(int)
+    width_changed = Signal()
 
     def __init__(self):
         super().__init__()
@@ -168,8 +178,81 @@ class ToolNavigation(QListWidget):
         self.expanded_width = COLLAPSED_NAVIGATION_WIDTH
         self.active_row = -1
         self.panel_open = False
+        self.glass = self.lens = None
         self.setItemDelegate(ToolNavigationDelegate(self))
         self.itemClicked.connect(lambda item: self.tool_requested.emit(self.row(item)))
+        self.itemSelectionChanged.connect(self.invalidate_lens)
+
+    def bind_glass(self, workspace):
+        viewport = self.viewport()
+        self.glass = GlassPane(viewport, lambda: workspace, RAIL_GLASS, bounds=self.glass_rect)
+        self.lens = GlassPane(viewport, lambda: workspace, LENS_GLASS, bounds=self.lens_rect,
+                              foreground=self.lens_foreground)
+        self.verticalScrollBar().valueChanged.connect(self.invalidate_glass)
+
+    def set_glass_enabled(self, enabled):
+        if self.property("liquidGlass") == enabled:
+            return
+        self.setProperty("liquidGlass", enabled)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.viewport().setAutoFillBackground(not enabled)
+        self.viewport().update()
+
+    def glass_rect(self):
+        rect = self.viewport().rect().adjusted(0, 0, -2, 0)
+        if self.count():
+            rect.setBottom(min(rect.bottom(), self.visualItemRect(self.item(self.count() - 1)).bottom() + 4))
+        return rect
+
+    def lens_rect(self, row=None):
+        if row is None:
+            selected = self.selectedItems()
+            if not selected:
+                return QRect()
+            row = self.visualItemRect(selected[0])
+        viewport = self.viewport().rect()
+        return row.adjusted(1, 1, min(0, viewport.right() - row.right()) - 3, -1)
+
+    def lens_foreground(self, ratio):
+        selected = self.selectedItems()
+        if not selected:
+            return None
+        index = self.indexFromItem(selected[0])
+        delegate = self.itemDelegate()
+        option = QStyleOptionViewItem()
+        self.initViewItemOption(option)
+        delegate.initStyleOption(option, index)
+        option.rect = self.visualRect(index)
+        option.state |= QStyle.StateFlag.State_Selected
+        if not index.flags() & Qt.ItemFlag.ItemIsEnabled:
+            option.state &= ~QStyle.StateFlag.State_Enabled
+        bounds = self.lens_rect(option.rect)
+        image = QImage(bounds.size() * ratio, QImage.Format.Format_RGBA8888)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        painter.scale(image.width() / bounds.width(), image.height() / bounds.height())
+        painter.translate(-bounds.topLeft())
+        delegate.paint_foreground(painter, option, option.icon, option.text)
+        painter.end()
+        return image
+
+    def invalidate_glass(self):
+        if self.glass is not None:
+            self.glass.invalidate()
+            self.lens.invalidate()
+
+    def invalidate_lens(self):
+        if self.lens is not None:
+            self.lens.clear()
+            self.lens.invalidate()
+
+    def paintEvent(self, event):
+        if self.glass is not None and self.property("liquidGlass"):
+            painter = QPainter(self.viewport())
+            self.glass.paint(painter)
+            painter.end()
+        super().paintEvent(event)
 
     def add_tool(self, label):
         item = QListWidgetItem(label)
@@ -217,6 +300,8 @@ class ToolNavigation(QListWidget):
             width += round((self.expanded_width - width) * expansion)
         if self.width() != width:
             self.setFixedWidth(width)
+            self.width_changed.emit()
+        self.invalidate_glass()
         self.viewport().update()
 
     def label_opacity(self):
@@ -237,6 +322,7 @@ class ToolNavigation(QListWidget):
             color = self.colors["text_selected_label" if active else "muted"]
             item.setIcon(tool_icon(row, color, self.devicePixelRatioF()))
             item.setToolTip(tr("收起「{name}」面板" if active and self.panel_open else "展开「{name}」面板", name=item.text()))
+        self.invalidate_glass()
 
     def keyPressEvent(self, event):
         row = self.currentRow()

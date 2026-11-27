@@ -458,11 +458,18 @@ QComboBox QAbstractItemView {
 QComboBox QFrame {
     border: none;
 }
+QFrame[glassCombo="true"], QFrame[glassCombo="true"] QAbstractItemView,
+QFrame[glassCombo="true"] QWidget#qt_scrollarea_viewport, QWidget#comboPopupGlass {
+    background: transparent;
+}
 QMenu {
     padding: 4px;
 }
 QMenu#animatedDropdownMenu {
     menu-scrollable: 1;
+}
+QMenu[liquidGlass="true"] {
+    background: transparent;
 }
 QMenu::item {
     padding: 6px 18px 6px 24px;
@@ -523,6 +530,9 @@ QListWidget#toolNavigation {
 }
 QListWidget#toolNavigation[compact="true"] {
     padding: 42px 6px 8px;
+}
+QListWidget#toolNavigation[liquidGlass="true"] {
+    background: transparent;
 }
 QToolButton#sidebarToggle {
     background: transparent;
@@ -650,6 +660,10 @@ QFrame#confirmationCard {
     background: $toolbar;
     border: 1px solid $panel_card_border;
     border-radius: 12px;
+}
+QFrame#confirmationCard[liquidGlass="true"] {
+    background: transparent;
+    border-color: transparent;
 }
 QFrame#confirmationCard QLabel, QFrame#confirmationCard QDialogButtonBox {
     background: transparent;

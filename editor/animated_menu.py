@@ -1,12 +1,37 @@
 from PySide6.QtCore import QEvent, QPoint, QTimer, Qt, Signal
+from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QApplication, QMenu, QStyle, QWidgetItem
 
 from .dropdown_motion import DropdownMotion, NativeDropdownMotion, without_native_effect
+from .liquid_glass import GlassPane, MENU_GLASS, glass_enabled
 from .theme_transition import motion_enabled
 from .widgets import DropdownButton
 
 
-class AnimatedDropdownMenu(QMenu):
+class GlassMenu(QMenu):
+    def __init__(self, owner, title=""):
+        super().__init__(title, owner)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.glass = GlassPane(self, owner.window, MENU_GLASS)
+        self.aboutToShow.connect(self.sync_glass_style)
+
+    def sync_glass_style(self):
+        enabled = glass_enabled(self)
+        if self.property("liquidGlass") == enabled:
+            return
+        self.setProperty("liquidGlass", enabled)
+        self.style().unpolish(self)
+        self.style().polish(self)
+
+    def paintEvent(self, event):
+        if self.property("liquidGlass"):
+            painter = QPainter(self)
+            self.glass.paint(painter)
+            painter.end()
+        super().paintEvent(event)
+
+
+class AnimatedDropdownMenu(GlassMenu):
     preparing = Signal()
 
     def __init__(self, trigger):
@@ -178,9 +203,9 @@ class AnimatedDropdownButton(DropdownButton):
         super().keyPressEvent(event)
 
 
-class AnimatedMenuBarMenu(QMenu):
+class AnimatedMenuBarMenu(GlassMenu):
     def __init__(self, title, menu_bar):
-        super().__init__(title, menu_bar)
+        super().__init__(menu_bar, title)
         self.popup_motion = NativeDropdownMotion(menu_bar, self)
         self.native_effect_suspended = False
         self.aboutToShow.connect(self.prepare_open)

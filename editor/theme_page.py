@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
 )
 
 from .i18n import tr
+from .liquid_glass import GLASS_MODES
 from .settings_page import SettingsChevron, SettingsHeader, SettingsPopover, SettingsRow
 from .theme import ACCENTS, COLOR_STYLES, DARK, THEME_MODES, luminance, normalize_accent, theme_colors
 from .theme_preview import ThemePreview
@@ -46,6 +47,18 @@ class ThemeSectionLabel(QWidget):
             return
         painter.translate(center)
         painter.setPen(QPen(self.foreground, 1.35, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        if self.icon == "droplet":
+            outline = QPainterPath(QPointF(0, -7.8))
+            outline.cubicTo(2.2, -5.2, 5.9, -1.0, 5.9, 2.0)
+            outline.cubicTo(5.9, 5.5, 3.3, 8.0, 0, 8.0)
+            outline.cubicTo(-3.3, 8.0, -5.9, 5.5, -5.9, 2.0)
+            outline.cubicTo(-5.9, -1.0, -2.2, -5.2, 0, -7.8)
+            outline.closeSubpath()
+            painter.drawPath(outline)
+            reflection = QPainterPath(QPointF(-3.1, 1.7))
+            reflection.quadTo(-3.3, 4.2, -0.9, 5.2)
+            painter.drawPath(reflection)
+            return
         outline = QPainterPath(QPointF(0, -7))
         outline.cubicTo(5, -7, 8, -3, 7, 1)
         outline.cubicTo(6, 4, 2, 2, 1, 4)
@@ -552,6 +565,7 @@ class ThemePage(QWidget):
     accent_requested = Signal(str)
     style_requested = Signal(str)
     pure_black_requested = Signal(bool)
+    glass_requested = Signal(str)
 
     def __init__(self):
         super().__init__()
@@ -613,7 +627,7 @@ class ThemePage(QWidget):
         card_layout.addWidget(divider)
         self.style_row = SettingsRow(marker=SettingsChevron(dropdown=True))
         card_layout.addWidget(self.style_row)
-        self.style_menu = SettingsPopover(self, self.style_row, COLOR_STYLES)
+        self.style_menu = SettingsPopover(self, self.style_row, COLOR_STYLES, backdrop=scroll)
         self.style_row.clicked.connect(self.style_menu.open)
         self.style_menu.chosen.connect(self.style_requested)
         scroll.verticalScrollBar().valueChanged.connect(self.style_menu.hide)
@@ -625,6 +639,12 @@ class ThemePage(QWidget):
         black_card, self.black_modes, self.black_previews = self.preview_choices(BLACK_MODES, self.pure_black_requested)
         column_layout.addWidget(black_card)
 
+        column_layout.addSpacing(8)
+        self.glass_title = ThemeSectionLabel("液态玻璃", icon="droplet")
+        column_layout.addWidget(self.glass_title)
+        glass_card, self.glass_modes, _ = self.preview_choices(GLASS_MODES, self.glass_requested, previews=False)
+        column_layout.addWidget(glass_card)
+
         centered = QHBoxLayout()
         centered.addStretch(1)
         centered.addWidget(column, 100)
@@ -635,31 +655,32 @@ class ThemePage(QWidget):
         self.drawer.applied.connect(self.accent_requested)
 
     @staticmethod
-    def preview_choices(labels, requested):
+    def preview_choices(labels, requested, *, previews=True):
         card = QFrame()
         card.setObjectName("themeSettingsCard")
         layout = QVBoxLayout(card)
         layout.setContentsMargins(1, 1, 1, 1)
         layout.setSpacing(0)
-        rows, previews = {}, {}
+        rows, badges = {}, {}
         for key in labels:
-            preview = ThemeModePreview()
+            preview = ThemeModePreview() if previews else None
             row = SettingsRow(role="themeModeRow", leading=preview)
             row.setProperty("lastMode", key == next(reversed(labels)))
             row.setCheckable(True)
             row.clicked.connect(lambda _, key=key: requested.emit(key))
             layout.addWidget(row)
-            rows[key], previews[key] = row, preview
-        return card, rows, previews
+            rows[key], badges[key] = row, preview
+        return card, rows, badges
 
-    def set_appearance(self, mode, accent, colors, color_style, pure_black):
+    def set_appearance(self, mode, accent, colors, color_style, pure_black, glass_mode):
         self.mode, self.accent = mode, accent
         self.color_style, self.pure_black = color_style, pure_black
+        self.glass_mode = glass_mode
         self.preview.set_colors(colors)
         self.custom_swatch.setVisible(accent not in self.swatches)
         self.custom_swatch.color = accent
         self.colors = colors
-        for heading in (self.modes_title, self.accents_title, self.black_title):
+        for heading in (self.modes_title, self.accents_title, self.black_title, self.glass_title):
             heading.foreground = QColor(colors["muted"])
             heading.update()
         light = theme_colors("light", accent, color_style)
@@ -677,12 +698,14 @@ class ThemePage(QWidget):
         self.modes_title.retranslate()
         self.accents_title.retranslate()
         self.black_title.retranslate()
+        self.glass_title.retranslate()
         for rows, labels, current in ((self.modes, THEME_MODES, self.mode),
                                       (self.black_modes, BLACK_MODES, self.pure_black)):
             for key, row in rows.items():
                 row.set_labels(tr(labels[key]))
                 row.setChecked(key == current)
                 row.mark.setText("✓" if key == current else "")
+        self.set_glass_mode(self.glass_mode)
         self.style_row.set_labels(tr("配色风格"), tr(COLOR_STYLES[self.color_style]))
         self.style_row.mark.color = QColor(self.colors["muted"])
         self.style_row.mark.update()
@@ -692,6 +715,13 @@ class ThemePage(QWidget):
         for swatch in (*self.swatches.values(), self.custom_swatch):
             swatch.sync(self.accent, self.colors)
         self.drawer.retranslate()
+
+    def set_glass_mode(self, mode):
+        self.glass_mode = mode
+        for key, row in self.glass_modes.items():
+            row.set_labels(tr(GLASS_MODES[key]))
+            row.setChecked(key == mode)
+            row.mark.setText("✓" if key == mode else "")
 
     def resizeEvent(self, event):
         self.style_menu.hide()

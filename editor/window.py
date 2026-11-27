@@ -38,6 +38,7 @@ from .export_workflow import ExportQueue, choose_export, queue_summary
 from .parameter_groups import ParameterGroups, apply_parameters, group_names
 from .preview import PreviewCanvas
 from .i18n import LANGUAGES, UiText, set_language, tr
+from .liquid_glass import GLASS_MODES, LiquidGlass
 from .pipeline import (
     FULL_FRAME, ColorAnalysis, EditSettings, FaceAnalysis, SourcePreparation,
     output_size, source_projection, white_balance_at,
@@ -71,6 +72,7 @@ class EditorWindow(QMainWindow):
         super().__init__()
         self.setAcceptDrops(True)
         self.preferences = QSettings("ShowPicture", "ShowPicture")
+        self.liquid_glass = LiquidGlass(self, self.preferences.value("liquidGlass", "off", type=str))
         set_language("zh_CN")
         self.language = "zh_CN"
         self.original = None
@@ -131,6 +133,7 @@ class EditorWindow(QMainWindow):
         self.theme_page.accent_requested.connect(lambda accent: self.apply_theme(self.theme_mode, accent))
         self.theme_page.style_requested.connect(lambda style: self.apply_theme(self.theme_mode, color_style=style))
         self.theme_page.pure_black_requested.connect(lambda pure: self.apply_theme(self.theme_mode, pure_black=pure))
+        self.theme_page.glass_requested.connect(self.apply_glass_mode)
         self.workspace.set_theme_route(self.tools, self.theme_page)
         self.workspace.currentChanged.connect(self.activate_workspace_page)
         QApplication.instance().installEventFilter(self)
@@ -351,7 +354,10 @@ class EditorWindow(QMainWindow):
         content = QHBoxLayout()
         content.setSpacing(0)
         content.addWidget(self.workspace, 1)
-        content.addWidget(self.tool_navigation)
+        self.navigation_gutter = QWidget()
+        content.addWidget(self.navigation_gutter)
+        self.tool_navigation.bind_glass(self.workspace)
+        self.tool_navigation.width_changed.connect(self.update_navigation_gutter)
         self.sidebar_toggle = SidebarToggle()
         self.sidebar_toggle.toggled.connect(self.set_sidebar_expanded)
         sidebar_header = QHBoxLayout()
@@ -360,6 +366,7 @@ class EditorWindow(QMainWindow):
         sidebar_header.addWidget(self.sidebar_toggle, alignment=Qt.AlignmentFlag.AlignTop)
         main = QGridLayout()
         main.addLayout(content, 0, 0)
+        main.addWidget(self.tool_navigation, 0, 0, Qt.AlignmentFlag.AlignRight)
         main.addLayout(sidebar_header, 0, 0)
         layout.addLayout(main, 1)
         self.sidebar_animation = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=230)
@@ -386,6 +393,8 @@ class EditorWindow(QMainWindow):
         self.tool_navigation.tool_requested.connect(self.toggle_tool_panel)
         self.tabs.currentChanged.connect(lambda _: self.set_tool_panel_visible(True))
         self.tabs.currentChanged.connect(self.animate_tab)
+        self.tool_navigation.set_glass_enabled(self.liquid_glass.mode != "off")
+        self.update_navigation_gutter()
         self.update_availability()
         self.update_zoom_controls()
         self.update_status()
@@ -522,6 +531,7 @@ class EditorWindow(QMainWindow):
         if not animate:
             self.sidebar_panel_start = self.tabs.width() if visible else 0
             self.tool_panel.setFixedWidth(self.sidebar_panel_start)
+        self.update_navigation_gutter()
         if self.workspace.currentWidget() is self.body:
             self.update_editor_tool_selection()
         if visible and self.tabs.currentWidget() is self.repair_page:
@@ -560,6 +570,13 @@ class EditorWindow(QMainWindow):
     def finish_sidebar_transition(self):
         self.tabs.setVisible(self.tool_panel_open)
         self.tool_panel.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+        self.update_navigation_gutter()
+
+    def update_navigation_gutter(self):
+        over_canvas = (self.liquid_glass.mode != "off" and self.workspace.currentWidget() is self.body
+                       and not self.tool_panel_open and self.tool_panel.width() == 0)
+        self.navigation_gutter.setFixedWidth(0 if over_canvas else self.tool_navigation.width())
+        self.tool_navigation.invalidate_glass()
 
     def show_settings_page(self, page):
         self.theme_fade.clear()
@@ -572,6 +589,7 @@ class EditorWindow(QMainWindow):
     def activate_workspace_page(self):
         page = self.workspace.currentWidget()
         editing = page is self.body
+        self.update_navigation_gutter()
         self.status_bar.setVisible(editing)
         if editing:
             self.update_editor_tool_selection()
@@ -632,6 +650,16 @@ class EditorWindow(QMainWindow):
 
     def toggle_theme(self) -> None:
         self.apply_theme("light" if self.theme_name == "dark" else "dark")
+
+    def apply_glass_mode(self, mode):
+        if mode not in GLASS_MODES or mode == self.liquid_glass.mode:
+            return
+        self.liquid_glass.set_mode(mode)
+        self.tool_navigation.set_glass_enabled(mode != "off")
+        self.update_navigation_gutter()
+        self.theme_page.set_glass_mode(mode)
+        self.preferences.setValue("liquidGlass", mode)
+        self.preferences.sync()
 
     @staticmethod
     def effective_theme(mode: str) -> str:
@@ -703,12 +731,14 @@ class EditorWindow(QMainWindow):
         self.tools.set_appearance(self.language, self.colors)
         self.theme_page.set_appearance(
             self.theme_mode, self.theme_accent, self.colors, self.theme_color_style, self.theme_pure_black,
+            self.liquid_glass.mode,
         )
 
     def set_theme(self, mode: str) -> None:
         self.theme_mode = mode if mode in THEME_MODES else "dark"
         self.theme_name = name = self.effective_theme(self.theme_mode)
         self.colors = theme_colors(name, self.theme_accent, self.theme_color_style, self.theme_pure_black)
+        self.liquid_glass.set_colors(self.colors)
         palette = self.palette()
         palette.setColor(QPalette.ColorRole.Accent, QColor(self.colors["accent"]))
         palette.setColor(QPalette.ColorRole.Highlight, QColor(self.colors["text_selected"]))
@@ -1717,6 +1747,7 @@ class EditorWindow(QMainWindow):
             event.ignore()
             return
         self.closing = True
+        self.liquid_glass.close()
         self.preview_timer.stop()
         self.pool.waitForDone()
         self.preview_caches.clear()

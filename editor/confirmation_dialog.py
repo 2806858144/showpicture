@@ -2,6 +2,7 @@ from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, Qt, QVariantAnimation
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFrame, QGraphicsEffect, QLabel, QVBoxLayout
 
+from .liquid_glass import ALERT_GLASS, GlassPane, glass_enabled
 from .theme_transition import ease_out_curve, motion_enabled, spring_position
 
 
@@ -31,6 +32,30 @@ class ConfirmationEffect(QGraphicsEffect):
         painter.restore()
 
 
+class ConfirmationCard(QFrame):
+    def __init__(self, dialog, backdrop):
+        super().__init__(dialog)
+        self.setObjectName("confirmationCard")
+        self.setProperty("liquidGlass", glass_enabled(backdrop))
+        self.glass = GlassPane(self, lambda: backdrop, ALERT_GLASS, bounds=self.visual_bounds)
+
+    def visual_bounds(self):
+        rect = QRectF(self.rect())
+        scale = self.parentWidget().scale
+        x, y = rect.width() * (scale - 1) / 2, rect.height() * (scale - 1) / 2
+        return rect.adjusted(-x, -y, x, y)
+
+    def paintEvent(self, event):
+        if not self.property("liquidGlass"):
+            super().paintEvent(event)
+            return
+        painter = QPainter(self)
+        painted = self.glass.paint(painter, self.rect())
+        painter.end()
+        if not painted:
+            super().paintEvent(event)
+
+
 class ConfirmationDialog(QDialog):
     OPEN_DURATION = 400
     CLOSE_DURATION = 200
@@ -44,8 +69,7 @@ class ConfirmationDialog(QDialog):
         self.opacity = 0.0
         self.scale = 1.2
         self.pending_result = None
-        self.card = QFrame(self)
-        self.card.setObjectName("confirmationCard")
+        self.card = ConfirmationCard(self, parent)
         layout = QVBoxLayout(self.card)
         layout.setContentsMargins(20, 18, 20, 18)
         layout.setSpacing(12)
@@ -101,6 +125,7 @@ class ConfirmationDialog(QDialog):
             amount = spring_position(time * self.OPEN_DURATION, self.OPEN_DURATION, stiffness=576, damping=1)
             self.opacity = amount
             self.scale = 1.2 - 0.2 * amount
+            self.card.glass.invalidate()
         else:
             self.opacity = self.close_opacity * (1 - self.close_curve.valueForProgress(time))
         self.effect.update()
