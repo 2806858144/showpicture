@@ -64,16 +64,38 @@ TEXT_THEMES = (
     ("胶片", (
         ("旧时光", "等宽", "#ffe4b9", TextStyle(background="#503328", shadow=False)),
         ("ON FILM", "等宽", "#fff3c9", TextStyle(bold=True, outline="#493a26", letter_spacing=12)),
+        ("未冲洗", "黑体", "#e8dec3", TextStyle(background="#35312b", shadow=False, letter_spacing=12)),
+        ("FRAME 01", "等宽", "#263044", TextStyle(background="#dce5ed", shadow=False, letter_spacing=5)),
     )),
     ("情绪", (
         ("把风留住", "楷体", "#e9f4ff", TextStyle(italic=True, outline="#27455a")),
         ("愿你晴朗", "宋体", "#582643", TextStyle(background="#f9d7e1", shadow=False)),
+        ("雨后有光", "衬线", "#203d46", TextStyle(italic=True, background="#d0e7e8", shadow=False)),
+        ("把心放慢", "书写", "#e6e9d4", TextStyle(outline="#363e29", shadow=False)),
     )),
     ("海报", (
         ("今日焦点", "黑体", "#171e25", TextStyle(bold=True, background="#faea78", shadow=False)),
         ("限时展映", "黑体", "#fff5ee", TextStyle(bold=True, background="#b43b33", shadow=False)),
         ("IN FRAME", "衬线", "#e6ffdf", TextStyle(italic=True, letter_spacing=8)),
         ("视觉笔记", "宋体", "#e8f1ff", TextStyle(background="#344467", shadow=False)),
+    )),
+    ("城市", (
+        ("街角灯火", "黑体", "#ffc87c", TextStyle(bold=True, outline="#3d292e", shadow=False)),
+        ("城市漫游", "无衬线", "#f1f6ff", TextStyle(background="#33445e", shadow=False, letter_spacing=10)),
+        ("末班地铁", "等宽", "#21362f", TextStyle(bold=True, background="#bfe7ce", shadow=False)),
+        ("天台日落", "宋体", "#682d34", TextStyle(italic=True, background="#ffd1b1", shadow=False)),
+    )),
+    ("餐桌", (
+        ("今日菜单", "宋体", "#413023", TextStyle(bold=True, background="#f8e6c6", shadow=False)),
+        ("COFFEE BREAK", "等宽", "#f7e5ca", TextStyle(background="#52382d", shadow=False)),
+        ("饭桌小记", "楷体", "#f4ecce", TextStyle(background="#4d5e3a", shadow=False)),
+        ("甜点时刻", "无衬线", "#782e52", TextStyle(bold=True, background="#ffd7e6", shadow=False)),
+    )),
+    ("纪念", (
+        ("值得纪念", "宋体", "#753f39", TextStyle(background="#ffe5dc", shadow=False, letter_spacing=8)),
+        ("周年快乐", "衬线", "#ffe3a0", TextStyle(bold=True, outline="#65283a", shadow=False)),
+        ("此刻收藏", "黑体", "#e7f1ff", TextStyle(background="#313652", shadow=False)),
+        ("一起长大", "书写", "#29395a", TextStyle(background="#d9e6ff", shadow=False)),
     )),
 )
 
