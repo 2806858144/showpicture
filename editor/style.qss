@@ -407,7 +407,7 @@ QPushButton, QComboBox, QLineEdit, QSpinBox {
     min-height: 19px;
 }
 QPushButton:enabled:hover, QPushButton:focus, QComboBox:enabled:hover,
-QComboBox:focus, QComboBox:on, QLineEdit:focus, QSpinBox:focus {
+QComboBox:focus, QLineEdit:focus, QSpinBox:focus {
     background: $hover;
 }
 QPushButton:checked {
@@ -979,3 +979,57 @@ QPushButton#themeMiniTool:checked {
 #textEditor QPushButton#textTemplateTile:hover, #textEditor QPushButton#textTemplateTile:focus {
     background: $hover;
 }
+
+/* Assistant workspace */
+QLabel#assistantTitle { font-weight: 700; font-size: 12pt; }
+QLabel#assistantQuestion { font-weight: 600; font-size: 15pt; }
+QPushButton#assistantIdentity {
+    background: transparent; border: none; border-radius: 6px; padding: 3px; min-height: 40px;
+    font-weight: 600; font-size: 10pt;
+}
+QPushButton#assistantIdentity:hover, QPushButton#assistantIdentity:focus { background: $hover; }
+QToolButton#avatarChoice {
+    background: $toolbar; border: 2px solid transparent; border-radius: 12px;
+}
+QToolButton#avatarChoice:hover, QToolButton#avatarChoice:focus { background: $hover; }
+QToolButton#avatarChoice:checked { background: $text_selected; border-color: $accent; }
+QLabel#assistantMuted { color: $muted; font-size: 9pt; }
+QPushButton#assistantConfig, QPushButton#assistantAction, QPushButton#assistantAttach {
+    min-height: 24px; padding: 2px 8px; border: none; border-radius: 6px;
+    background: transparent; color: $muted;
+}
+QPushButton#assistantConfig:hover { background: $hover; }
+QPushButton#assistantConfig, QPushButton#assistantAction { color: $accent_label; }
+QPushButton#assistantExample {
+    min-height: 34px; padding: 2px 10px; text-align: left;
+    background: $toolbar; border: 1px solid $border; border-radius: 8px;
+}
+QPushButton#assistantExample:hover, QPushButton#assistantExample:focus,
+QPushButton#assistantAction:hover, QPushButton#assistantAction:focus,
+QPushButton#assistantAttach:enabled:hover, QPushButton#assistantAttach:focus { background: $hover; }
+QFrame#assistantComposer, QFrame#assistantCard {
+    background: $toolbar; border: 1px solid $border; border-radius: 12px;
+}
+QFrame#assistantComposer[editing="true"] { border-color: $scroll_thumb; }
+QPlainTextEdit#assistantInput, QPlainTextEdit#assistantInput QWidget#qt_scrollarea_viewport {
+    background: $toolbar; border: none; padding: 0;
+}
+QPushButton#assistantAttach { border: 1px solid $border; border-radius: 9px; padding: 1px 8px; }
+QPushButton#assistantAttach:checked { color: $text_selected_label; background: $text_selected; }
+QPushButton#assistantAttach:disabled { color: $disabled_text; }
+QTextEdit#assistantReply, QTextEdit#assistantReply QWidget#qt_scrollarea_viewport { background: transparent; border: none; padding: 0; }
+QTextEdit#assistantUser, QTextEdit#assistantUser QWidget#qt_scrollarea_viewport { background: transparent; color: $text_selected_label; border: none; padding: 0; }
+QToolButton#assistantMessageAction { background: transparent; color: $muted; border: none; border-radius: 4px; }
+QToolButton#assistantMessageAction:hover, QToolButton#assistantMessageAction:focus { background: $hover; color: $text; }
+QFrame#assistantUserBubble {
+    background: $text_selected; border-radius: 12px;
+}
+QFrame#assistantCard QLabel { background: transparent; }
+QPushButton#assistantExample QLabel { color: $muted; background: transparent; }
+
+QDialog#assistantConnection QLineEdit {
+    min-height: 24px; padding: 4px 10px; border: 1px solid $border; border-radius: 7px;
+}
+QDialog#assistantConnection QLineEdit:focus { border-color: $accent; }
+QDialog#assistantConnection QLabel#connectionStatus { color: $accent_label; }
+QDialog#assistantConnection QPushButton#primary { min-width: 56px; }

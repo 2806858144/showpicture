@@ -125,6 +125,7 @@ class AnimatedDropdownMenu(GlassMenu):
         self.trigger.setDown(False)
         self.trigger.set_menu_expansion(0.0)
         super().hideEvent(event)
+        self.trigger.refresh_dropdown_hover()
         if action is not None:
             # Deliver the action after Qt has finished releasing the popup's input grab.
             QTimer.singleShot(0, action, action.trigger)

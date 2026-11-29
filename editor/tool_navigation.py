@@ -2,7 +2,7 @@ from PySide6.QtCore import QItemSelectionModel, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QListView, QListWidget, QListWidgetItem, QStyle, QStyledItemDelegate, QStyleOptionViewItem,
-    QToolButton, QWidget,
+    QSizePolicy, QToolButton, QWidget,
 )
 
 from .i18n import tr
@@ -48,16 +48,85 @@ class SidebarToggle(QToolButton):
             painter.drawLine(3, -6, 3, 6)
 
 
+class PanelWidthGrip(QWidget):
+    width_requested = Signal(int)
+    drag_finished = Signal()
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setObjectName("panelWidthGrip")
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self.setFixedWidth(7)
+        self.setCursor(Qt.CursorShape.SizeHorCursor)
+        self.start_x = None
+        self.start_width = 0
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.start_x = event.globalPosition().x()
+            self.start_width = self.parentWidget().panel.width()
+            event.accept()
+        else:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.start_x is not None:
+            self.width_requested.emit(round(self.start_width + self.start_x - event.globalPosition().x()))
+        else:
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.start_x is not None:
+            self.start_x = None
+            self.drag_finished.emit()
+        else:
+            super().mouseReleaseEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        colors = self.window().colors
+        painter.setPen(QColor(colors["scroll_thumb" if self.underMouse() or self.start_x is not None else "border"]))
+        painter.drawLine(self.width() // 2, 0, self.width() // 2, self.height())
+
+
 class ToolPanelViewport(QWidget):
-    def __init__(self, panel):
+    MIN_PANEL_WIDTH = 260
+
+    def __init__(self, panel, canvas, preferred):
         super().__init__()
         self.panel = panel
+        self.canvas = canvas
         self.panel.setParent(self)
-        self.setFixedWidth(panel.width())
+        self.grip = PanelWidthGrip(self)
+        self.preferred = max(self.MIN_PANEL_WIDTH, min(preferred, self.maximumWidth() - self.grip.width()))
+        self.transitioning = False
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+        self.set_extent(self.preferred + self.grip.width())
+
+    def sizeHint(self):
+        return QSize(self.extent, 0)
+
+    def open_extent(self):
+        available = self.parentWidget().width() - self.canvas.minimumWidth()
+        return min(self.preferred + self.grip.width(), max(self.MIN_PANEL_WIDTH + self.grip.width(), available))
+
+    def set_extent(self, width):
+        self.extent = width
+        self.setMinimumWidth(min(width, self.MIN_PANEL_WIDTH + self.grip.width()))
+        self.setMaximumWidth(width)
+        self.updateGeometry()
+
+    def sync_children(self):
+        width = self.open_extent() if self.transitioning else self.width()
+        if width > self.grip.width():
+            self.panel.setFixedWidth(width - self.grip.width())
+        self.panel.move(self.grip.width(), 0)
+        self.panel.resize(self.panel.width(), self.height())
+        self.grip.resize(self.grip.width(), self.height())
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.panel.resize(self.panel.width(), event.size().height())
+        self.sync_children()
 
 
 def tool_icon(index: int, color: str, pixel_ratio: float) -> QIcon:
@@ -81,6 +150,8 @@ def tool_icon(index: int, color: str, pixel_ratio: float) -> QIcon:
         (((6, 3), (3, 3), (3, 6)), ((14, 3), (17, 3), (17, 6)),
          ((3, 14), (3, 17), (6, 17)), ((17, 14), (17, 17), (14, 17)),
          ((6, 14), (7, 11), (13, 11), (14, 14))),
+        (((3, 4), (17, 4), (17, 13), (9, 13), (5, 17), (5, 13), (3, 13), (3, 4)),
+         ((6, 8), (14, 8))),
         (((8, 3), (12, 3), (13, 5), (15, 5), (17, 8), (16, 10), (17, 12),
           (15, 15), (13, 15), (12, 17), (8, 17), (7, 15), (5, 15), (3, 12),
           (4, 10), (3, 8), (5, 5), (7, 5), (8, 3)),),
@@ -99,7 +170,7 @@ def tool_icon(index: int, color: str, pixel_ratio: float) -> QIcon:
         painter.drawEllipse(8, 8, 4, 4)
     elif index == 7:
         painter.drawEllipse(8, 5, 4, 4)
-    elif index == 8:
+    elif index == 9:
         painter.drawEllipse(8, 8, 4, 4)
     painter.end()
     icon = QIcon(pixmap)
@@ -173,6 +244,8 @@ class ToolNavigation(QListWidget):
         self.setResizeMode(QListView.ResizeMode.Adjust)
         self.setSpacing(2)
         self.colors = DARK
+        self.assistant_name = ""
+        self.assistant_icon = QIcon()
         self.compact = False
         self.expansion = 1.0
         self.expanded_width = COLLAPSED_NAVIGATION_WIDTH
@@ -260,18 +333,28 @@ class ToolNavigation(QListWidget):
         self.addItem(item)
 
     def set_editing_available(self, available):
-        for row in range(self.count() - 1):
+        for row in range(self.count() - 2):
             item = self.item(row)
             flags = item.flags()
             enabled = Qt.ItemFlag.ItemIsEnabled
             item.setFlags(flags | enabled if available else flags & ~enabled)
+
+    def set_assistant_identity(self, name, icon):
+        self.assistant_name = name
+        self.assistant_icon = icon
+        self.refresh(self.colors)
 
     def refresh(self, colors):
         self.colors = colors
         self.setAccessibleName(tr("编辑工具"))
         for row in range(self.count()):
             item = self.item(row)
-            item.setText(tr(item.data(Qt.ItemDataRole.UserRole)))
+            label = item.data(Qt.ItemDataRole.UserRole)
+            if label == "助手" and self.assistant_name:
+                item.setText(self.fontMetrics().elidedText(self.assistant_name, Qt.TextElideMode.ElideRight, 92))
+                item.setData(Qt.ItemDataRole.AccessibleTextRole, self.assistant_name)
+            else:
+                item.setText(tr(label))
         self.update_items()
         self.update_width()
 
@@ -320,8 +403,9 @@ class ToolNavigation(QListWidget):
             item = self.item(row)
             active = row == self.active_row
             color = self.colors["text_selected_label" if active else "muted"]
-            item.setIcon(tool_icon(row, color, self.devicePixelRatioF()))
-            item.setToolTip(tr("收起「{name}」面板" if active and self.panel_open else "展开「{name}」面板", name=item.text()))
+            assistant = item.data(Qt.ItemDataRole.UserRole) == "助手" and not self.assistant_icon.isNull()
+            item.setIcon(self.assistant_icon if assistant else tool_icon(row, color, self.devicePixelRatioF()))
+            item.setToolTip(tr("收起「{name}」面板" if active and self.panel_open else "展开「{name}」面板", name=self.assistant_name if assistant else item.text()))
         self.invalidate_glass()
 
     def keyPressEvent(self, event):

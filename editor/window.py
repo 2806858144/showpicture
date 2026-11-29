@@ -29,6 +29,7 @@ from tone.local_panel import LocalTonePanel
 from tone.panel import TonePanel
 from tone.adjustments import auto_tone
 from tone.styles import LOOKS, record_style
+from .assistant_panel import AssistantPanel
 from .animated_menu import AnimatedDropdownButton, AnimatedMenuBarMenu
 from .batch_dialog import BatchExportDialog
 from .confirmation_dialog import ConfirmationDialog
@@ -102,6 +103,7 @@ class EditorWindow(QMainWindow):
         self.preview_task = None
         self.export_task = None
         self.cutout_task = None
+        self.cutout_result_handler = None
         self.discard_cutout_result = False
         self.preview_pending = False
         self.preview_error = ""
@@ -253,7 +255,6 @@ class EditorWindow(QMainWindow):
 
         self.tabs = QStackedWidget()
         self.tabs.setObjectName("toolPages")
-        self.tabs.setFixedWidth(320)
         self.tool_navigation = ToolNavigation()
         self.add_panel(self.build_geometry_panel(), "构图")
 
@@ -337,6 +338,8 @@ class EditorWindow(QMainWindow):
         self.cutout.requested.connect(self.start_cutout)
         self.cutout.changed.connect(self.schedule_preview)
         self.add_panel(self.cutout, "抠图换底")
+        self.assistant = AssistantPanel(self)
+        self.add_panel(self.assistant, "助手", scroll=False)
         self.tools_index = self.tool_navigation.count()
         self.tool_navigation.add_tool("工具")
         self.tools = SettingsPage()
@@ -351,7 +354,13 @@ class EditorWindow(QMainWindow):
         self.text_required_notice.hide()
         self.text_required_timer = QTimer(self, singleShot=True, interval=1800)
         self.text_required_timer.timeout.connect(self.text_required_notice.hide)
-        self.tool_panel = ToolPanelViewport(self.tabs)
+        try:
+            width = int(self.preferences.value("toolPanelWidth", 320))
+        except (ValueError, TypeError, OverflowError):
+            width = 320
+        self.tool_panel = ToolPanelViewport(self.tabs, self.canvas, width)
+        self.tool_panel.grip.width_requested.connect(self.resize_tool_panel)
+        self.tool_panel.grip.drag_finished.connect(self.save_tool_panel_width)
         self.tool_panel_open = True
         body_layout.addWidget(self.tool_panel)
         content = QHBoxLayout()
@@ -515,7 +524,7 @@ class EditorWindow(QMainWindow):
             else:
                 self.return_to_editor()
             return
-        if self.original is None:
+        if self.original is None and self.tabs.widget(index) is not self.assistant:
             return
         if self.workspace.currentWidget() is not self.body:
             self.return_to_editor()
@@ -527,13 +536,24 @@ class EditorWindow(QMainWindow):
         else:
             self.tabs.setCurrentIndex(index)
 
+    def resize_tool_panel(self, requested):
+        viewport = self.tool_panel
+        available = self.body.width() - self.canvas.minimumWidth() - viewport.grip.width()
+        viewport.preferred = max(viewport.MIN_PANEL_WIDTH, min(requested, available))
+        viewport.set_extent(viewport.preferred + viewport.grip.width())
+
+    def save_tool_panel_width(self):
+        self.preferences.setValue("toolPanelWidth", self.tool_panel.preferred)
+
     def set_tool_panel_visible(self, visible: bool, *, animate=False) -> None:
         self.tool_panel_open = visible
+        self.tool_panel.transitioning = animate
+        self.tool_panel.grip.setVisible(visible and not animate)
         if visible or not animate:
             self.tabs.setVisible(visible)
         if not animate:
-            self.sidebar_panel_start = self.tabs.width() if visible else 0
-            self.tool_panel.setFixedWidth(self.sidebar_panel_start)
+            self.sidebar_panel_start = self.tool_panel.preferred + self.tool_panel.grip.width() if visible else 0
+            self.tool_panel.set_extent(self.sidebar_panel_start)
         self.update_navigation_gutter()
         if self.workspace.currentWidget() is self.body:
             self.update_editor_tool_selection()
@@ -566,11 +586,15 @@ class EditorWindow(QMainWindow):
 
     def update_sidebar_frame(self, progress):
         rail_target = int(self.sidebar_toggle.isChecked())
-        panel_target = self.tabs.width() if self.tool_panel_open else 0
+        panel_target = self.tool_panel.open_extent() if self.tool_panel_open else 0
         self.tool_navigation.set_expansion(self.sidebar_rail_start + (rail_target - self.sidebar_rail_start) * progress)
-        self.tool_panel.setFixedWidth(round(self.sidebar_panel_start + (panel_target - self.sidebar_panel_start) * progress))
+        self.tool_panel.set_extent(round(self.sidebar_panel_start + (panel_target - self.sidebar_panel_start) * progress))
 
     def finish_sidebar_transition(self):
+        self.tool_panel.transitioning = False
+        self.tool_panel.set_extent(self.tool_panel.preferred + self.tool_panel.grip.width() if self.tool_panel_open else 0)
+        self.tool_panel.grip.setVisible(self.tool_panel_open)
+        self.tool_panel.sync_children()
         self.tabs.setVisible(self.tool_panel_open)
         self.tool_panel.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
         self.update_navigation_gutter()
@@ -731,6 +755,7 @@ class EditorWindow(QMainWindow):
 
     def update_theme_controls(self):
         self.theme_button.set_appearance(self.theme_name, self.colors["text"], automatic=self.theme_mode == "auto")
+        self.assistant.refresh()
         self.tools.set_appearance(self.language, self.colors)
         self.shortcut_page.set_appearance(self.colors)
         self.theme_page.set_appearance(
@@ -797,7 +822,12 @@ class EditorWindow(QMainWindow):
             if self.exports.contains(self.source_path, self.current_edits):
                 details.append(tr("当前编辑已加入导出队列"))
             self.filename.setToolTip("\n".join(details))
-        self.tabs.setEnabled(loaded)
+        for index in range(self.tabs.count()):
+            page = self.tabs.widget(index)
+            page.setEnabled(loaded or page is self.assistant)
+        self.assistant.attach.setEnabled(loaded)
+        self.assistant.sync_selection()
+        self.assistant.sync_undo()
         self.tool_navigation.set_editing_available(loaded)
         self.compare.setEnabled(loaded)
         self.split_compare.setEnabled(loaded)
@@ -888,6 +918,11 @@ class EditorWindow(QMainWindow):
 
     def eventFilter(self, watched, event) -> bool:
         event_type = event.type()
+        if (event_type == QEvent.Type.MouseButtonPress and self.assistant.input.hasFocus()
+                and isinstance(watched, QWidget) and watched.window() is self):
+            composer = self.assistant.composer
+            if not composer.rect().contains(composer.mapFromGlobal(event.globalPosition().toPoint())):
+                self.assistant.input.clearFocus()
         if event_type == QEvent.Type.ShortcutOverride and watched is self.text.content:
             if self.keymap.matches("undo", event) or self.keymap.matches("redo", event):
                 event.ignore()
@@ -947,7 +982,9 @@ class EditorWindow(QMainWindow):
         if self.cutout.error:
             self.cutout.set_activity()
         self.cutout.pending_color = KEEP_BACKGROUND
+        self.assistant.reset_session()
         self.original = original
+        self.assistant.refresh()
         self.source_has_alpha = original.shape[2] == 4 and bool(original[..., 3].min() < 255)
         self.face_analysis = FaceAnalysis(original)
         source_cache = SourcePreparation(original)
@@ -976,6 +1013,7 @@ class EditorWindow(QMainWindow):
         self.history_merge_timer.stop()
         self.active_text_index = 0
         self.current_edits = draft.saved_edits
+        self.assistant.reset_document_scope()
         self.apply_settings(self.current_edits)
         self.filters.set_source(original, self.face_analysis)
         self.tone.set_histogram(brightness_histogram(to_array(thumbnail)))
@@ -1188,11 +1226,12 @@ class EditorWindow(QMainWindow):
     def preview_repair_strokes(self):
         return () if self.repair_effects_hidden else self.current_edits.repair_strokes
 
-    def start_cutout(self, color=KEEP_BACKGROUND):
+    def start_cutout(self, color=KEEP_BACKGROUND, *, on_result=None):
         if self.original is None or self.cutout_task is not None:
             return
         self.discard_cutout_result = False
         self.cutout_task = CutoutTask(self.original)
+        self.cutout_result_handler = on_result
         self.cutout_task.signals.stage_changed.connect(self.update_cutout_stage)
         self.cutout_task.signals.finished.connect(self.finish_cutout)
         self.cutout.pending_color = color
@@ -1203,10 +1242,13 @@ class EditorWindow(QMainWindow):
     def update_cutout_stage(self, stage: CutoutStage) -> None:
         if self.cutout.stage is not stage:
             self.cutout.set_activity(stage)
+            if self.assistant.background_job is not None:
+                self.assistant.background_job.show_stage()
             self.update_status()
 
     def finish_cutout(self, matte, error):
         task = self.cutout_task
+        handler, self.cutout_result_handler = self.cutout_result_handler, None
         self.cutout_task = None
         current = task.original is self.original and not self.discard_cutout_result
         if current and error:
@@ -1216,11 +1258,13 @@ class EditorWindow(QMainWindow):
         else:
             color = self.cutout.pending_color
             self.cutout.set_activity()
-            if current:
+            if current and handler is None:
                 edits = self.settings()
                 if color is KEEP_BACKGROUND:
                     color = edits.cutout.color
                 self.apply_settings(replace(edits, cutout=replace(edits.cutout, matte_png=matte, color=color)))
+        if handler is not None:
+            handler(matte if current else "", error if current else tr("调整范围已更改，请确认范围后重新发送。"))
         self.update_status()
 
     def toggle_picker(self, enabled):
@@ -1494,6 +1538,7 @@ class EditorWindow(QMainWindow):
             self.current_edits = edits
             self.update_availability()
             if replace(edits, texts=previous.texts) == previous:
+                self.assistant.refresh_thumbnail()
                 return
         self.sync_repair_tool()
         self.revision += 1
@@ -1535,6 +1580,14 @@ class EditorWindow(QMainWindow):
             self.preview_task.signals.finished.connect(self.finish_preview)
             self.pool.start(self.preview_task)
 
+    def apply_prepared_preview(self, edits, task, output, faces):
+        """Commit a validated edit and display its rendered preview in the same UI turn."""
+        if edits != self.current_edits:
+            self.apply_settings(edits)
+        self.preview_timer.stop()
+        self.preview_task = task
+        self.finish_preview(self.revision, output, faces, "")
+
     def finish_preview(self, revision, output, faces, error) -> None:
         task = self.preview_task
         self.preview_task = None
@@ -1545,6 +1598,7 @@ class EditorWindow(QMainWindow):
                       and task.settings.repair_strokes == self.preview_repair_strokes())
         if same_frame and not error:
             self.edited_preview, histogram, before, matte = output
+            self.assistant.refresh_thumbnail()
             self.cutout.set_matte_preview(task.settings.cutout.matte_key(), matte)
             if self.workspace.currentWidget() is self.theme_page:
                 self.theme_page.preview.set_image(self.edited_preview)
@@ -1783,6 +1837,7 @@ class EditorWindow(QMainWindow):
             event.ignore()
             return
         self.closing = True
+        self.assistant.reset_session()
         self.liquid_glass.close()
         self.preview_timer.stop()
         self.pool.waitForDone()

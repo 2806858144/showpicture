@@ -42,6 +42,15 @@ def paint_check_mark(painter, bounds, ink):
     ]))
 
 
+class KeyboardFocusButton(QPushButton):
+    """Keep keyboard focus feedback without painting mouse focus as a selection."""
+
+    def initStyleOption(self, option):
+        super().initStyleOption(option)
+        if not option.state & QStyle.StateFlag.State_KeyboardFocusChange:
+            option.state &= ~QStyle.StateFlag.State_HasFocus
+
+
 class CheckBox(QCheckBox):
     def __init__(self, text):
         super().__init__(text)
@@ -170,7 +179,37 @@ class ComboPopupGlass(QWidget):
         self.glass.paint(painter)
 
 
-class GlassDropdownBox(QComboBox):
+class DropdownMouseFeedback:
+    """Keep the trigger neutral after a click until the pointer leaves it."""
+
+    _suppress_hover = False
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._suppress_hover = True
+            self.update()
+        super().mousePressEvent(event)
+
+    def leaveEvent(self, event):
+        if QApplication.activePopupWidget() is None:
+            self.refresh_dropdown_hover()
+        super().leaveEvent(event)
+
+    def refresh_dropdown_hover(self):
+        if not self.rect().contains(self.mapFromGlobal(QCursor.pos())):
+            self._suppress_hover = False
+        self.update()
+
+    def initStyleOption(self, option):
+        super().initStyleOption(option)
+        state = QStyle.StateFlag
+        if not option.state & state.State_KeyboardFocusChange:
+            option.state &= ~state.State_HasFocus
+        if self._suppress_hover:
+            option.state &= ~(state.State_MouseOver | state.State_Sunken)
+
+
+class GlassDropdownBox(DropdownMouseFeedback, QComboBox):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.popup_glass = None
@@ -181,6 +220,10 @@ class GlassDropdownBox(QComboBox):
                 self.popup_glass = ComboPopupGlass(self, self.view().window())
             self.popup_glass.prepare(glass_enabled(self))
         super().showPopup()
+
+    def hidePopup(self):
+        super().hidePopup()
+        self.refresh_dropdown_hover()
 
 
 class NativeDropdownBox(GlassDropdownBox):
@@ -235,7 +278,7 @@ class DropdownBox(GlassDropdownBox):
         draw_dropdown_chevron(painter, option, rotation=180 * self.menu_expansion)
 
 
-class DropdownButton(QPushButton):
+class DropdownButton(DropdownMouseFeedback, QPushButton):
     def __init__(self, text: str):
         super().__init__(text)
         self.setObjectName("dropdownButton")
