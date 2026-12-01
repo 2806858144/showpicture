@@ -1,16 +1,22 @@
-from math import ceil, pi, sin
+import re
+from math import ceil, cos, floor, pi, radians, sin, tau
 from random import sample
 
-from PySide6.QtCore import QElapsedTimer, QEvent, QPoint, QPointF, QRect, QTime, QTimer, Qt, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QTextOption
+from PySide6.QtCore import (
+    QEasingCurve, QElapsedTimer, QEvent, QPoint, QPointF, QRect, QRectF, QSize, QTime, QTimer, Qt,
+    QVariantAnimation, Signal,
+)
+from PySide6.QtGui import QColor, QPainter, QPen, QRadialGradient, QTextOption
 from PySide6.QtWidgets import (
     QFrame, QGraphicsEffect, QGridLayout, QHBoxLayout, QLabel, QScrollArea, QSizePolicy,
     QApplication, QStackedWidget, QStyle, QTextEdit, QVBoxLayout, QWidget,
 )
+from shiboken6 import isValid
 
 from tone.local import MASK_NAMES
 from .assistant_client import FIELDS, LOCAL_FIELDS, NONNEGATIVE_FIELDS, slider_values
 from .i18n import tr
+from .theme import DARK, mix
 from .theme_transition import ease_out_curve, motion_enabled, spring_position
 from .widgets import KeyboardFocusButton, KeyboardFocusToolButton, paint_check_mark
 
@@ -34,12 +40,33 @@ def message_label(text, name):
     return label
 
 
+def user_text_menu(editor, position):
+    menu = editor.createStandardContextMenu(position)
+    for action in menu.actions():
+        # Standard labels can include both a shortcut column and a localized mnemonic.
+        label = action.text().partition("\t")[0]
+        action.setText(re.sub(r"\s*\(&[A-Za-z]\)$", "", label).replace("&", ""))
+        action.setShortcutVisibleInContextMenu(False)
+    return menu
+
+
+def show_user_text_menu(editor, event):
+    position = editor.viewport().mapFromGlobal(event.globalPos())
+    menu = user_text_menu(editor, position)
+    menu.exec(event.globalPos())
+    menu.deleteLater()
+    event.accept()
+
+
 class MessageText(QTextEdit):
     """Expose the entire wrapped document to the outer conversation scrollbar."""
 
-    def __init__(self, text, user):
+    metrics_changed = Signal()
+
+    def __init__(self, text, user, *, muted=False):
         super().__init__()
-        self.setObjectName("assistantUser" if user else "assistantReply")
+        self.user = user
+        self.setObjectName("assistantUser" if user else "assistantStatus" if muted else "assistantReply")
         self.setReadOnly(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -49,10 +76,15 @@ class MessageText(QTextEdit):
         self.document().documentLayout().documentSizeChanged.connect(self.fit_document)
         self.setPlainText(text)
 
-    def fit_bubble(self, viewport_width):
-        metrics = self.fontMetrics()
-        natural = max((metrics.horizontalAdvance(line) for line in self.toPlainText().splitlines()), default=0)
-        self.setFixedWidth(min(max(32, round(viewport_width * .82) - 20), natural + 10))
+    def set_status_style(self, muted):
+        if self.user:
+            return
+        name = "assistantStatus" if muted else "assistantReply"
+        if self.objectName() != name:
+            self.setObjectName(name)
+            self.style().unpolish(self)
+            self.style().polish(self)
+            self.viewport().update()
 
     def fit_document(self):
         margins = self.contentsMargins()
@@ -60,12 +92,104 @@ class MessageText(QTextEdit):
         if self.height() != height:
             self.setFixedHeight(max(1, height))
 
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if self.user and event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self.metrics_changed.emit()
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.fit_document()
 
+    def contextMenuEvent(self, event):
+        if self.user:
+            show_user_text_menu(self, event)
+        else:
+            super().contextMenuEvent(event)
+
+    def clear_text_selection(self):
+        cursor = self.textCursor()
+        cursor.clearSelection()
+        self.setTextCursor(cursor)
+
     def wheelEvent(self, event):
         event.ignore()
+
+
+class UserBubble(QFrame):
+    H_PADDING = 12
+    V_PADDING = 6
+    MAX_RADIUS = 16.0
+
+    def __init__(self, message):
+        super().__init__()
+        self.setObjectName("assistantUserBubble")
+        self.viewport_width = None
+        self.text_clip = QWidget(self)
+        self.text_clip.setObjectName("assistantUserTextClip")
+        self.message = message
+        message.setParent(self.text_clip)
+        message.show()
+        message.metrics_changed.connect(self.refit)
+
+    def refit(self):
+        if self.viewport_width is not None:
+            self.fit_width(self.viewport_width)
+
+    def fit_width(self, viewport_width):
+        message = self.message
+        message.ensurePolished()
+        self.viewport_width = viewport_width
+        doc = message.document()
+        doc.setDefaultFont(message.font())
+        doc.setTextWidth(-1)
+        metrics = message.fontMetrics()
+        advance = max((metrics.horizontalAdvance(line) for line in message.toPlainText().splitlines()), default=0)
+        natural = max(ceil(doc.idealWidth()), advance)
+        target = min(max(32, round(viewport_width * .82) - 2 * self.H_PADDING), natural + 3)
+        message.setFixedWidth(target)
+        doc.setTextWidth(target)
+        message.fit_document()
+
+        # Trim only the unused sides of the laid-out text. Keep the document's wrap width
+        # and its own selection/copy behavior, including invisible whitespace.
+        left, right = target, 0
+        block = doc.begin()
+        while block.isValid():
+            layout = block.layout()
+            offset = layout.position().x()
+            for run in layout.glyphRuns(0, block.length() - 1):
+                font = run.rawFont()
+                for glyph, position in zip(run.glyphIndexes(), run.positions()):
+                    bounds = font.boundingRect(glyph)
+                    if not bounds.isEmpty():
+                        x = offset + position.x()
+                        left = min(left, x + bounds.left())
+                        right = max(right, x + bounds.right())
+            block = block.next()
+        if right <= left:
+            left, right = 0, target
+        start, end = max(0, floor(left)), min(target, ceil(right))
+        width, height = max(1, end - start), message.height()
+        self.text_clip.setGeometry(self.H_PADDING, self.V_PADDING, width, height)
+        message.move(-start, 0)
+        self.setFixedSize(width + 2 * self.H_PADDING, height + 2 * self.V_PADDING)
+
+    def corner_radius(self):
+        return min(self.MAX_RADIUS, self.width() / 2, self.height() / 2)
+
+    def contextMenuEvent(self, event):
+        show_user_text_menu(self.message, event)
+
+    def paintEvent(self, event):
+        colors = getattr(self.window(), "colors", DARK)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(colors["text_selected"]))
+        radius = self.corner_radius()
+        painter.drawRoundedRect(QRectF(self.rect()), radius, radius)
+        painter.end()
 
 
 class MessageAction(KeyboardFocusToolButton):
@@ -112,6 +236,263 @@ class MessageAction(KeyboardFocusToolButton):
             painter.drawPolygon([QPoint(2, 14), QPoint(3, 10), QPoint(11, 2),
                                  QPoint(14, 5), QPoint(6, 13)])
             painter.drawLine(10, 4, 12, 6)
+        painter.end()
+
+
+class RetryButton(KeyboardFocusToolButton):
+    DIAMETER = 24
+    ICON_SIZE = 13
+    STROKE_WIDTH = 1.6
+    success_finished = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("assistantRetry")
+        self.setFixedSize(32, 28)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.state = "idle"
+        self.hover_progress = 0.0
+        self.pressed_scale = 1.0
+        self.spin_angle = 0.0
+        self.shake_offset = 0.0
+
+        self.hover_anim = QVariantAnimation(self, duration=150)
+        self.hover_anim.setEasingCurve(ease_out_curve())
+        self.hover_anim.valueChanged.connect(self.set_hover_progress)
+
+        self.spin_anim = QVariantAnimation(self, startValue=0.0, endValue=360.0, duration=1000)
+        self.spin_anim.setEasingCurve(QEasingCurve(QEasingCurve.Type.Linear))
+        self.spin_anim.setLoopCount(-1)
+        self.spin_anim.valueChanged.connect(self.set_spin_angle)
+
+        self.shake_anim = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=300)
+        self.shake_anim.valueChanged.connect(self.set_shake_progress)
+        self.shake_anim.finished.connect(self.finish_shake)
+
+        self.success_timer = QTimer(self, singleShot=True, interval=1200)
+        self.success_timer.timeout.connect(self.finish_success)
+        self.refresh()
+
+    def circle_center(self):
+        return QPointF(self.width() / 2, self.height() / 2 - 0.5)
+
+    def hitButton(self, pos):
+        delta = QPointF(pos) - self.circle_center()
+        radius = self.DIAMETER / 2
+        return delta.x() ** 2 + delta.y() ** 2 <= radius ** 2
+
+    def refresh(self):
+        caption = tr("重试")
+        self.setAccessibleName(caption)
+        self.setToolTip(caption)
+        self.update()
+
+    def set_hover_progress(self, value):
+        self.hover_progress = float(value)
+        self.update()
+
+    def set_spin_angle(self, angle):
+        self.spin_angle = float(angle)
+        self.update()
+
+    def set_shake_progress(self, progress):
+        self.shake_offset = sin(float(progress) * 3 * tau) * (1.0 - float(progress)) * 3.5
+        self.update()
+
+    def finish_shake(self):
+        self.shake_offset = 0.0
+        if self.state == "error":
+            self.state = "idle"
+        self.update()
+
+    def palette_colors(self):
+        window = self.window()
+        colors = getattr(window, "colors", DARK)
+        dark = getattr(window, "theme_name", "dark") == "dark"
+        if self.state == "success":
+            return ("#2ea043" if dark else "#22c55e"), "#ffffff", dark
+        if self.state != "loading" and not self.isEnabled():
+            return ("#2A2D33" if dark else "#F1F3F5"), ("#e2e8f0" if dark else colors["muted"]), dark
+        background = colors["accent"]
+        if self.hover_progress > 0:
+            background = mix(background, "#000000", 0.08 * self.hover_progress)
+        return background, colors["accent_text"], dark
+
+    def set_loading(self):
+        self.hover_anim.stop()
+        self.shake_anim.stop()
+        self.success_timer.stop()
+        self.state = "loading"
+        self.hover_progress = 0.0
+        self.pressed_scale = 1.0
+        self.shake_offset = 0.0
+        self.spin_angle = 0.0
+        self.setEnabled(False)
+        if motion_enabled(self) and self.isVisible():
+            self.spin_anim.start()
+        self.update()
+
+    def set_success(self):
+        self.hover_anim.stop()
+        self.spin_anim.stop()
+        self.shake_anim.stop()
+        self.state = "success"
+        self.hover_progress = 0.0
+        self.pressed_scale = 1.0
+        self.spin_angle = 0.0
+        self.shake_offset = 0.0
+        self.setEnabled(False)
+        self.success_timer.start()
+        self.update()
+
+    def finish_success(self):
+        if self.state != "success":
+            return
+        self.state = "idle"
+        self.setEnabled(True)
+        self.update()
+        self.success_finished.emit()
+
+    def set_failed(self):
+        self.spin_anim.stop()
+        self.success_timer.stop()
+        self.shake_anim.stop()
+        self.state = "error"
+        self.spin_angle = 0.0
+        self.pressed_scale = 1.0
+        self.setEnabled(True)
+        if motion_enabled(self) and self.isVisible():
+            self.shake_anim.start()
+        else:
+            self.shake_offset = 0.0
+            self.state = "idle"
+        self.update()
+
+    def reset_state(self):
+        self.hover_anim.stop()
+        self.spin_anim.stop()
+        self.shake_anim.stop()
+        self.success_timer.stop()
+        self.state = "idle"
+        self.hover_progress = 0.0
+        self.pressed_scale = 1.0
+        self.spin_angle = 0.0
+        self.shake_offset = 0.0
+        self.setEnabled(True)
+        self.update()
+
+    def animate_hover(self, target):
+        self.hover_anim.stop()
+        if motion_enabled(self):
+            self.hover_anim.setStartValue(self.hover_progress)
+            self.hover_anim.setEndValue(target)
+            self.hover_anim.start()
+        else:
+            self.set_hover_progress(target)
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        if self.isEnabled() and self.state in ("idle", "error"):
+            self.animate_hover(1.0)
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        if self.hover_progress > 0 or self.hover_anim.state() == QVariantAnimation.State.Running:
+            self.animate_hover(0.0)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.isEnabled() and self.hitButton(event.position().toPoint()):
+            self.pressed_scale = 0.95
+            self.update()
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self.pressed_scale != 1.0:
+            self.pressed_scale = 1.0
+            self.update()
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event):
+        if (event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                and self.isEnabled() and not event.isAutoRepeat()):
+            self.pressed_scale = 0.95
+            self.update()
+        super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event):
+        if self.pressed_scale != 1.0:
+            self.pressed_scale = 1.0
+            self.update()
+        super().keyReleaseEvent(event)
+
+    def focusOutEvent(self, event):
+        if self.pressed_scale != 1.0:
+            self.pressed_scale = 1.0
+            self.update()
+        super().focusOutEvent(event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.state == "loading" and motion_enabled(self) and self.spin_anim.state() != QVariantAnimation.State.Running:
+            self.spin_anim.start()
+
+    def hideEvent(self, event):
+        self.spin_anim.stop()
+        self.pressed_scale = 1.0
+        super().hideEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        center = self.circle_center()
+        radius = self.DIAMETER / 2
+        background, icon_color, _ = self.palette_colors()
+        colors = getattr(self.window(), "colors", DARK)
+
+        painter.translate(center.x() + self.shake_offset, center.y())
+        painter.scale(self.pressed_scale, self.pressed_scale)
+
+        shadow_radius = radius + 3
+        shadow = QRadialGradient(0, 1, shadow_radius)
+        shadow.setColorAt(0.0, QColor(0, 0, 0, 31))
+        shadow.setColorAt(radius / shadow_radius, QColor(0, 0, 0, 20))
+        shadow.setColorAt(1.0, QColor(0, 0, 0, 0))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(shadow)
+        painter.drawEllipse(QPointF(0, 1), shadow_radius, shadow_radius)
+
+        painter.setBrush(QColor(background))
+        painter.drawEllipse(QPointF(0, 0), radius, radius)
+
+        if self.style_option().state & QStyle.StateFlag.State_HasFocus:
+            ring = QColor(colors["accent_label"])
+            ring.setAlpha(180)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(ring, 1.6))
+            painter.drawEllipse(QPointF(0, 0), radius + 2.0, radius + 2.0)
+
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(icon_color), self.STROKE_WIDTH, Qt.PenStyle.SolidLine,
+                            Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        if self.state == "success":
+            painter.drawPolyline([QPointF(-3.6, 0.3), QPointF(-0.8, 3.1), QPointF(3.9, -2.8)])
+        else:
+            painter.rotate(self.spin_angle + 90.0 * self.hover_progress)
+            arc_radius = 4.5
+            arc_rect = QRectF(-arc_radius, -arc_radius, arc_radius * 2, arc_radius * 2)
+            # 顺时针画 290° 圆弧，头部停在右上角 35°（2 点钟方向）
+            painter.drawArc(arc_rect, 325 * 16, -290 * 16)
+            head = radians(35)
+            tip = QPointF(arc_radius * cos(head), -arc_radius * sin(head))
+            # 顺时针切线单位向量 (sin θ, cos θ)
+            tx, ty = sin(head), cos(head)
+            nx, ny = cos(head), -sin(head)
+            wing = 2.6
+            painter.drawPolyline([
+                QPointF(tip.x() - tx * wing - nx * wing * 0.55, tip.y() - ty * wing - ny * wing * 0.55),
+                tip,
+                QPointF(tip.x() - tx * wing * 0.25 + nx * wing * 0.9, tip.y() - ty * wing * 0.25 + ny * wing * 0.9),
+            ])
         painter.end()
 
 
@@ -177,17 +558,18 @@ class MessageEntrance(QGraphicsEffect):
         self.bubble = bubble
         self.rise = rise
         self.progress = self.opacity = 0.0
-        self.scale = 0.95 if bubble else 1.0
+        self.scale = 0.90 if bubble else 1.0
         curve = ease_out_curve()
         self.clock = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=delay + duration)
 
         def advance(_):
             elapsed = max(0, self.clock.currentTime() - delay)
-            self.progress = curve.valueForProgress(elapsed / duration)
-            self.opacity = 1 - (1 - elapsed / duration) ** 2
+            ratio = min(1.0, elapsed / duration)
+            self.progress = curve.valueForProgress(ratio)
+            self.opacity = 1 - (1 - ratio) ** 1.5
             if bubble:
-                spring = spring_position(elapsed, duration, stiffness=1000, damping=0.64)
-                self.scale = 0.95 + 0.05 * spring
+                spring = spring_position(elapsed, duration, stiffness=420, damping=0.78)
+                self.scale = 0.90 + 0.10 * spring
             self.update()
 
         self.clock.valueChanged.connect(advance)
@@ -196,8 +578,8 @@ class MessageEntrance(QGraphicsEffect):
         self.clock.start()
 
     def boundingRectFor(self, rect):
-        return rect.adjusted(-ceil(rect.width() * 0.012) if self.bubble else 0,
-                             -ceil(rect.height() * 0.012) if self.bubble else 0, 5 if self.bubble else 0, self.rise)
+        return rect.adjusted(-ceil(rect.width() * 0.02) if self.bubble else 0,
+                             -ceil(rect.height() * 0.02) if self.bubble else 0, 8 if self.bubble else 0, self.rise)
 
     def draw(self, painter):
         if self.opacity <= 0:
@@ -205,7 +587,7 @@ class MessageEntrance(QGraphicsEffect):
         painter.save()
         painter.setOpacity(painter.opacity() * self.opacity)
         remaining = 1 - self.progress
-        painter.translate(5 * remaining if self.bubble else 0, self.rise * remaining)
+        painter.translate(8 * remaining if self.bubble else 0, self.rise * remaining)
         if self.bubble:
             origin = self.sourceBoundingRect().bottomRight()
             painter.translate(origin)
@@ -296,6 +678,7 @@ def format_value(value, key):
 class Conversation(QStackedWidget):
     example_selected = Signal(str)
     edit_requested = Signal(QWidget, str)
+    retry_requested = Signal(QWidget)
 
     def __init__(self):
         super().__init__()
@@ -330,6 +713,7 @@ class Conversation(QStackedWidget):
         self.waiting = None
         self.wait_stage = None
         self.editing_enabled = True
+        self.selected_user_message = None
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -389,6 +773,10 @@ class Conversation(QStackedWidget):
 
         for action in self.findChildren(MessageAction):
             action.refresh()
+        for button in self.findChildren(RetryButton):
+            button.refresh()
+        for label in self.findChildren(QLabel, "assistantRetryError"):
+            label.setText(tr("重试失败，请稍后再试"))
         self.refresh_wait_stage()
 
     def set_editing_enabled(self, enabled):
@@ -398,6 +786,9 @@ class Conversation(QStackedWidget):
         for action in self.findChildren(MessageAction):
             if action.caption == "编辑消息":
                 action.setEnabled(enabled)
+        for button in self.findChildren(RetryButton):
+            if button.state not in ("loading", "success") and not button.isHidden():
+                button.setEnabled(enabled)
 
     def update_examples(self):
         for button, (learning, editing) in zip(self.examples, self.selected_examples):
@@ -443,22 +834,23 @@ class Conversation(QStackedWidget):
             self.waiting = self.wait_stage = None
             self.remove_message(slot)
 
-    def append_message(self, text, user=False, *, completes_request=False):
+    def append_message(self, text, user=False, *, completes_request=False, muted=False, copyable=True,
+                       retryable=False, before=None):
         wrapper = QWidget()
         wrapper.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        wrapper.message_text = text
         block = QVBoxLayout(wrapper)
         block.setContentsMargins(0, 0, 0, 0)
         block.setSpacing(2)
-        message = MessageText(text, user)
+        message = MessageText(text, user, muted=muted)
+        wrapper.message_view = message
         if user:
-            message.fit_bubble(self.scroll.viewport().width())
-            bubble = QFrame()
-            bubble.setObjectName("assistantUserBubble")
-            content = QVBoxLayout(bubble)
-            content.setContentsMargins(10, 6, 10, 6)
-            content.addWidget(message)
+            bubble = UserBubble(message)
+            wrapper.bubble_frame = bubble
+            message.selectionChanged.connect(lambda: self.track_user_selection(message))
             block.addWidget(bubble, alignment=Qt.AlignmentFlag.AlignRight)
         else:
+            wrapper.bubble_frame = None
             block.addWidget(message)
         row = QHBoxLayout()
         row.setSpacing(2)
@@ -466,21 +858,42 @@ class Conversation(QStackedWidget):
             row.addStretch()
         stamp = QLabel(QTime.currentTime().toString("H:mm"))
         stamp.setObjectName("assistantMuted")
+        wrapper.stamp_label = stamp
         row.addWidget(stamp)
         copy = MessageAction("复制消息")
-        copy.clicked.connect(lambda: copy.copy_text(text))
+        copy.clicked.connect(lambda: copy.copy_text(wrapper.message_text))
+        copy.setVisible(copyable)
+        wrapper.copy_button = copy
         row.addWidget(copy)
         if user:
             edit = MessageAction("编辑消息")
             edit.setEnabled(self.editing_enabled)
             edit.clicked.connect(lambda: self.edit_requested.emit(wrapper, text))
             row.addWidget(edit)
+            retry_button = retry_error = None
         else:
+            if retryable:
+                retry_button = RetryButton()
+                retry_button.setEnabled(self.editing_enabled)
+                retry_button.clicked.connect(lambda: self.retry_requested.emit(wrapper))
+                retry_button.success_finished.connect(
+                    lambda w=wrapper: self.hide_retry(w) if isValid(w) else None
+                )
+                row.addWidget(retry_button, 0, Qt.AlignmentFlag.AlignVCenter)
+                retry_error = message_label(tr("重试失败，请稍后再试"), "assistantRetryError")
+                retry_error.hide()
+            else:
+                retry_button = retry_error = None
             row.addStretch()
         footer = QWidget()
         row.setContentsMargins(0, 0, 0, 0)
         footer.setLayout(row)
+        wrapper.footer_widget = footer
         block.addWidget(footer)
+        if retry_error is not None:
+            block.addWidget(retry_error)
+        wrapper.retry_button = retry_button
+        wrapper.retry_error = retry_error
         self.setCurrentIndex(1)
         animate = self.begin_arrival()
         if completes_request and self.waiting is not None:
@@ -499,25 +912,82 @@ class Conversation(QStackedWidget):
                 indicator.hide()
                 indicator.deleteLater()
         else:
-            self.feed.addWidget(wrapper)
+            anchor = self.feed_index(before) if before is not None else -1
+            if anchor >= 0:
+                self.feed.insertWidget(anchor, wrapper)
+            else:
+                self.feed.addWidget(wrapper)
+        if user:
+            bubble.fit_width(self.scroll.viewport().width())
         if animate:
             if user:
-                MessageEntrance(bubble, 230, bubble=True, rise=12)
-                MessageEntrance(footer, 120, delay=90)
+                MessageEntrance(bubble, 360, bubble=True, rise=18)
+                MessageEntrance(footer, 200, delay=140)
             else:
                 MessageEntrance(wrapper, 220, rise=9)
         return wrapper
 
-    def remove_message(self, widget):
-        self.feed.removeWidget(widget)
-        widget.hide()
-        widget.deleteLater()
+    def track_user_selection(self, message):
+        previous = self.selected_user_message
+        if message.textCursor().hasSelection():
+            self.selected_user_message = message
+            if previous is not None and previous is not message and isValid(previous):
+                previous.clear_text_selection()
+        elif previous is message:
+            self.selected_user_message = None
 
-    def remove_from(self, widget, *, keep):
+    def clear_user_selection_outside(self, widget):
+        message = self.selected_user_message
+        if message is not None and isValid(message) and widget is not message and not message.isAncestorOf(widget):
+            message.clear_text_selection()
+
+    @staticmethod
+    def hide_retry(wrapper):
+        if wrapper.retry_button is not None:
+            wrapper.retry_button.reset_state()
+            wrapper.retry_button.hide()
+        if wrapper.retry_error is not None:
+            wrapper.retry_error.hide()
+
+    def replace_reply(self, wrapper, text, *, muted=False, copyable=True, retry_state="success"):
+        wrapper.message_text = text
+        wrapper.message_view.set_status_style(muted)
+        wrapper.message_view.setPlainText(text)
+        wrapper.stamp_label.setText(QTime.currentTime().toString("H:mm"))
+        wrapper.copy_button.setVisible(copyable)
+        if wrapper.retry_button is not None:
+            if retry_state == "failed":
+                wrapper.retry_error.setText(tr("重试失败，请稍后再试"))
+                wrapper.retry_error.show()
+                wrapper.retry_button.set_failed()
+            elif retry_state == "canceled":
+                wrapper.retry_error.hide()
+                wrapper.retry_button.reset_state()
+            else:
+                wrapper.retry_error.hide()
+                wrapper.retry_button.set_success()
+
+    def feed_index(self, widget):
         index = self.feed.indexOf(widget)
+        if index >= 0:
+            return index
+        parent = widget.parentWidget()
+        return self.feed.indexOf(parent) if parent is not None else -1
+
+    def remove_message(self, widget):
+        index = self.feed_index(widget)
         if index < 0:
             return
-        for _ in range(index, self.feed.indexOf(keep)):
+        item = self.feed.takeAt(index).widget()
+        item.hide()
+        item.deleteLater()
+
+    def remove_from(self, widget, *, keep):
+        index = self.feed_index(widget)
+        end = self.feed_index(keep)
+        if index < 0 or end < index:
+            return
+        for _ in range(index, end):
             old = self.feed.takeAt(index).widget()
             old.hide()
             old.deleteLater()
@@ -553,14 +1023,16 @@ class Conversation(QStackedWidget):
         super().resizeEvent(event)
 
     def eventFilter(self, watched, event):
-        if watched is self.scroll.viewport() and event.type() == QEvent.Type.Resize:
-            for message in self.scroll.widget().findChildren(MessageText, "assistantUser"):
-                message.fit_bubble(event.size().width())
+        if (watched is self.scroll.viewport() and event.type() == QEvent.Type.Resize
+                and event.oldSize().width() != event.size().width()):
+            for bubble in self.scroll.widget().findChildren(UserBubble):
+                bubble.fit_width(event.size().width())
         return super().eventFilter(watched, event)
 
     def clear(self):
         self.finish_entrances()
         self.waiting = self.wait_stage = None
+        self.selected_user_message = None
         while self.feed.count():
             widget = self.feed.takeAt(0).widget()
             widget.hide()

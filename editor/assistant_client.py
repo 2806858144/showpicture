@@ -81,33 +81,12 @@ def endpoint(address):
     return url.toString(QUrl.ComponentFormattingOption.FullyEncoded)
 
 
-def extract_plan(content):
-    content = content.strip()
-    # Try the JSON as-is first so literal tags inside a valid message are preserved.
-    try:
-        return json.loads(content)
-    except json.JSONDecodeError:
-        content = re.sub(r"<think\b[^>]*>.*?</think\s*>", "", content, flags=re.I | re.S)
-    decoder = json.JSONDecoder()
-    for match in re.finditer(r"\{", content):
-        try:
-            data, _ = decoder.raw_decode(content, match.start())
-        except json.JSONDecodeError:
-            continue
-        return data
-    raise ValueError("Missing plan")
-
-
-def parse_plan(content, fields=FIELDS):
-    try:
-        data = extract_plan(content)
-    except RecursionError as error:
-        raise ValueError("Invalid plan") from error
+def _validate_plan(data, fields):
     if not isinstance(data, dict):
-        raise ValueError("Invalid plan")
+        return None
     action, message, changes = (data.get(key) for key in ("action", "message", "changes"))
     if not isinstance(message, str) or not message.strip() or not isinstance(changes, dict):
-        raise ValueError("Invalid plan")
+        return None
     message = message.strip()
     if action == "background" and fields is FIELDS and changes.keys() == {"color"}:
         color = changes["color"]
@@ -122,6 +101,48 @@ def parse_plan(content, fields=FIELDS):
             for key, value in changes.items()
         ):
             return action, message, {key: round(value) for key, value in changes.items()}
+    return None
+
+
+def iter_plans(content):
+    cleaned = re.sub(r"<think\b[^>]*>.*?</think\s*>", "", content.strip(), flags=re.I | re.S)
+    decoder = json.JSONDecoder()
+    pos = 0
+    for match in re.finditer(r"\{", cleaned):
+        if match.start() < pos:
+            continue
+        try:
+            data, end = decoder.raw_decode(cleaned, match.start())
+        except (json.JSONDecodeError, RecursionError):
+            continue
+        pos = end
+        yield data
+
+
+def extract_plan(content):
+    content = content.strip()
+    # Try the JSON as-is first so literal tags inside a valid message are preserved.
+    try:
+        return json.loads(content)
+    except json.JSONDecodeError:
+        pass
+    for data in iter_plans(content):
+        return data
+    raise ValueError("Missing plan")
+
+
+def parse_plan(content, fields=FIELDS):
+    stripped = content.strip()
+    try:
+        plan = _validate_plan(json.loads(stripped), fields)
+    except (json.JSONDecodeError, RecursionError):
+        plan = None
+    if plan is not None:
+        return plan
+    for data in iter_plans(stripped):
+        plan = _validate_plan(data, fields)
+        if plan is not None:
+            return plan
     raise ValueError("Invalid plan")
 
 

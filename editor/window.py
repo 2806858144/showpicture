@@ -918,11 +918,14 @@ class EditorWindow(QMainWindow):
 
     def eventFilter(self, watched, event) -> bool:
         event_type = event.type()
-        if (event_type == QEvent.Type.MouseButtonPress and self.assistant.input.hasFocus()
-                and isinstance(watched, QWidget) and watched.window() is self):
-            composer = self.assistant.composer
-            if not composer.rect().contains(composer.mapFromGlobal(event.globalPosition().toPoint())):
-                self.assistant.input.clearFocus()
+        if event_type == QEvent.Type.MouseButtonPress and isinstance(watched, QWidget) and watched.window() is self:
+            assistant = self.assistant
+            if assistant.input.hasFocus():
+                composer = assistant.composer
+                if not composer.rect().contains(composer.mapFromGlobal(event.globalPosition().toPoint())):
+                    assistant.input.clearFocus()
+            if event.button() == Qt.MouseButton.LeftButton and QApplication.activePopupWidget() is None:
+                assistant.conversation.clear_user_selection_outside(watched)
         if event_type == QEvent.Type.ShortcutOverride and watched is self.text.content:
             if self.keymap.matches("undo", event) or self.keymap.matches("redo", event):
                 event.ignore()

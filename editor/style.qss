@@ -1020,11 +1020,13 @@ QPushButton#assistantAttach:checked { color: $text_selected_label; background: $
 QPushButton#assistantAttach:disabled { color: $disabled_text; }
 QPushButton#assistantAction:disabled { color: $disabled_text; }
 QTextEdit#assistantReply, QTextEdit#assistantReply QWidget#qt_scrollarea_viewport { background: transparent; border: none; padding: 0; }
+QTextEdit#assistantStatus, QTextEdit#assistantStatus QWidget#qt_scrollarea_viewport { background: transparent; color: $muted; border: none; padding: 0; }
 QTextEdit#assistantUser, QTextEdit#assistantUser QWidget#qt_scrollarea_viewport { background: transparent; color: $text_selected_label; border: none; padding: 0; }
+QLabel#assistantRetryError { color: $curve_red; font-size: 9pt; }
 QToolButton#assistantMessageAction { background: transparent; color: $muted; border: none; border-radius: 4px; }
 QToolButton#assistantMessageAction:enabled:hover, QToolButton#assistantMessageAction:focus { background: $hover; color: $text; }
-QFrame#assistantUserBubble {
-    background: $text_selected; border-radius: 12px;
+QFrame#assistantUserBubble, QWidget#assistantUserTextClip {
+    background: transparent; border: none;
 }
 QFrame#assistantCard QLabel { background: transparent; }
 QPushButton#assistantExample QLabel { color: $muted; background: transparent; }

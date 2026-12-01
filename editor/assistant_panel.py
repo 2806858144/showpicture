@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
     QSizePolicy, QStyle, QVBoxLayout, QWidget,
 )
+from shiboken6 import isValid
 
 from fileio.images import has_transparency, to_array, to_qimage
 from overlay.annotations import add_overlays
@@ -20,7 +21,7 @@ from .assistant_client import (
 )
 from .i18n import tr
 from .assistant_identity import Identity, IdentityDialog, avatar_icon
-from .assistant_conversation import AdjustmentCard, Conversation
+from .assistant_conversation import AdjustmentCard, Conversation, show_user_text_menu
 from .tool_navigation import tool_icon
 from .widgets import DropdownBox, KeyboardFocusButton, KeyboardFocusToolButton, save_cancel_buttons
 
@@ -55,6 +56,7 @@ class AssistantConfig(QDialog):
         self.secret = QLineEdit(panel.secret)
         self.secret.setEchoMode(QLineEdit.EchoMode.Password)
         self.secret_edited = False
+        self.loaded_secret_address = panel.address
         self.secret.textEdited.connect(self.mark_secret_edited)
         self.reveal = KeyboardFocusButton(tr("显示"))
         self.reveal.setCheckable(True)
@@ -125,13 +127,23 @@ class AssistantConfig(QDialog):
             self.lan_notice.setVisible(scheme == "http" and http_host_kind(host) == "lan")
 
     def sync_secret(self):
-        if self.secret_edited or not self.panel.address:
+        if self.secret_edited:
             return
         try:
-            same_origin = endpoint_origin(self.address.text()) == endpoint_origin(self.panel.address)
+            address = endpoint(self.address.text())
         except ValueError:
             return
-        self.secret.setText(self.panel.secret if same_origin else "")
+        if address == self.loaded_secret_address:
+            return
+        if self.panel.address and endpoint_origin(address) == endpoint_origin(self.panel.address):
+            secret = self.panel.secret
+        else:
+            try:
+                secret = credential(address)
+            except Exception:
+                secret = ""
+        self.secret.setText(secret)
+        self.loaded_secret_address = address
 
     def toggle_secret(self, visible):
         self.secret.setEchoMode(QLineEdit.EchoMode.Normal if visible else QLineEdit.EchoMode.Password)
@@ -265,6 +277,11 @@ class SendButton(KeyboardFocusToolButton):
         painter.end()
 
 
+class AssistantInput(QPlainTextEdit):
+    def contextMenuEvent(self, event):
+        show_user_text_menu(self, event)
+
+
 class AssistantPanel(QWidget):
     faces_checked = Signal(object, int, str)
 
@@ -283,6 +300,10 @@ class AssistantPanel(QWidget):
         self.background_job = None
         self.pending_message = None
         self.pending_prompt = ""
+        self.pending_context = None
+        self.retrying_wrapper = None
+        self.retry_target = None
+        self.success_retry = None
         self.faces_checked.connect(self.face_check_finished, Qt.ConnectionType.QueuedConnection)
         self.proposal = None
         self.selection = None
@@ -314,6 +335,7 @@ class AssistantPanel(QWidget):
         self.editing_message = None
         self.saved_input = ""
         self.conversation.edit_requested.connect(self.edit_message)
+        self.conversation.retry_requested.connect(self.retry_last)
         self.conversation.example_selected.connect(self.use_example)
         layout.addWidget(self.conversation, 1)
         self.scope_row = QWidget()
@@ -334,7 +356,7 @@ class AssistantPanel(QWidget):
         box = QVBoxLayout(composer)
         box.setContentsMargins(10, 8, 10, 8)
         box.setSpacing(3)
-        self.input = QPlainTextEdit()
+        self.input = AssistantInput()
         self.input.setObjectName("assistantInput")
         self.input.setPlaceholderText("描述你想要的效果…")
         self.input.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -384,6 +406,14 @@ class AssistantPanel(QWidget):
 
     def eventFilter(self, watched, event):
         if (watched is self.input and event.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)
+                and event.key() == Qt.Key.Key_Escape and self.editing_message is not None and not self.busy
+                and not (event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier)
+                and not self.input.textCursor().block().layout().preeditAreaText()):
+            event.accept()
+            if event.type() == QEvent.Type.KeyPress:
+                self.finish_edit()
+            return True
+        if (watched is self.input and event.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)
                 and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)):
             modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
             if modifiers in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier):
@@ -411,6 +441,8 @@ class AssistantPanel(QWidget):
     def edit_message(self, widget, text):
         if self.busy or widget.property("historyIndex") is None:
             return
+        if self.editing_message is not None and self.editing_message is not widget:
+            self.clear_retry_button(only_ephemeral=True)
         if self.editing_message is None:
             self.saved_input = self.input.toPlainText()
         self.editing_message = widget
@@ -419,6 +451,7 @@ class AssistantPanel(QWidget):
 
     def finish_edit(self):
         if self.editing_message is not None:
+            self.clear_retry_button(only_ephemeral=True)
             self.editing_message = None
             self.cancel_edit.hide()
             self.input.setPlainText(self.saved_input)
@@ -431,7 +464,7 @@ class AssistantPanel(QWidget):
 
     @property
     def busy(self):
-        return self.pending_message is not None
+        return self.pending_message is not None or self.retrying_wrapper is not None
 
     def update_send(self):
         busy = self.busy
@@ -444,8 +477,8 @@ class AssistantPanel(QWidget):
         self.cancel_edit.setEnabled(not busy)
         self.attach.setEnabled(not busy and self.editor.original is not None)
         self.conversation.set_editing_enabled(not busy)
-        self.new_conversation.setEnabled(bool(self.conversation.feed.count() or self.input.toPlainText()
-                                              or self.attach.isChecked()))
+        self.new_conversation.setEnabled(not busy and bool(self.conversation.feed.count()
+                                                            or self.input.toPlainText() or self.attach.isChecked()))
 
     def send_or_stop(self):
         if self.busy:
@@ -634,7 +667,7 @@ class AssistantPanel(QWidget):
         self.refresh()
         return bool(result)
 
-    def stop_request(self):
+    def stop_request(self, *, keep_message=True):
         active, self.request = self.request, None
         if active is not None:
             active.abort()
@@ -642,11 +675,41 @@ class AssistantPanel(QWidget):
         if self.background_job is not None:
             self.background_job.cancel()
         self.identity_button.set_activity("idle")
+        if not keep_message:
+            self.retrying_wrapper = None
+            self.pending_context = None
+            self.conversation.end_wait()
+            self.restore_pending_input()
+            return
+        if self.retrying_wrapper is not None:
+            retrying, self.retrying_wrapper = self.retrying_wrapper, None
+            if self.pending_message is not None:
+                self.restore_pending_input()
+            else:
+                self.pending_context = None
+                self.pending_prompt = ""
+            if isValid(retrying):
+                self.conversation.replace_reply(retrying, tr("请求已取消。"), muted=True,
+                                                copyable=False, retry_state="canceled")
+            self.update_send()
+            return
+        context, self.pending_context = self.pending_context, None
+        if context is not None and context["editing"] is None:
+            self.pending_message = None
+            self.pending_prompt = ""
+            wrapper = self.conversation.append_message(tr("请求已取消。"), completes_request=True,
+                                                       muted=True, copyable=False, retryable=True)
+            self.retry_target = {"wrapper": wrapper, "bubble": context["bubble"], "prompt": context["prompt"],
+                                 "attach": context["attach"], "editing": None, "index": context["index"],
+                                 "remove_on_submit": False}
+            self.update_send()
+            return
         self.conversation.end_wait()
         self.restore_pending_input()
 
     def restore_pending_input(self):
         bubble, self.pending_message = self.pending_message, None
+        self.pending_context = None
         if bubble is not None:
             self.conversation.remove_message(bubble)
             if not self.input.toPlainText():
@@ -654,8 +717,26 @@ class AssistantPanel(QWidget):
         self.pending_prompt = ""
         self.update_send()
 
+    def clear_retry_button(self, *, remove_wrapper=False, only_ephemeral=False):
+        success, self.success_retry = self.success_retry, None
+        if success is not None and isValid(success):
+            self.conversation.hide_retry(success)
+        if self.retry_target is None:
+            return
+        if only_ephemeral and not self.retry_target.get("remove_on_submit"):
+            return
+        target, self.retry_target = self.retry_target, None
+        wrapper = target["wrapper"]
+        if not isValid(wrapper):
+            return
+        if remove_wrapper or target.get("remove_on_submit"):
+            self.conversation.remove_message(wrapper)
+        else:
+            self.conversation.hide_retry(wrapper)
+
     def reset_session(self):
-        self.stop_request()
+        self.stop_request(keep_message=False)
+        self.clear_retry_button(remove_wrapper=True)
         self.messages.clear()
         self.finish_edit()
         self.conversation.clear()
@@ -664,27 +745,55 @@ class AssistantPanel(QWidget):
         self.attach.setChecked(False)
         self.update_send()
 
+    def retry_last(self, wrapper):
+        if self.busy or self.retry_target is None or self.retry_target["wrapper"] is not wrapper:
+            return
+        target = self.retry_target
+        editing = target["editing"]
+        if editing is not None:
+            prompt = self.input.toPlainText().strip() or target["prompt"]
+            attach = self.editor.original is not None and (self.attach.isChecked() or target["attach"])
+        else:
+            prompt = target["prompt"]
+            attach = self.editor.original is not None and target["attach"]
+        self._send_request(prompt, attach, editing=editing, index=target["index"], retrying=target)
+
     def submit(self):
         prompt = self.input.toPlainText().strip()
         if not prompt or self.busy:
             return
+        editing = self.editing_message
+        index = len(self.messages) if editing is None else editing.property("historyIndex")
+        attach = self.editor.original is not None and self.attach.isChecked()
+        self._send_request(prompt, attach, editing=editing, index=index)
+
+    def _send_request(self, prompt, attach, *, editing, index, retrying=None):
         if not self.address or not self.model:
             if not self.configure():
                 return
-            self.input.setPlainText(prompt)
+            if retrying is None:
+                self.input.setPlainText(prompt)
         self.load_secret()
         editor = self.editor
         loaded = editor.original is not None
-        attach = loaded and self.attach.isChecked()
+        attach = loaded and attach
+
+        def abort_before_send(reason):
+            if retrying is not None:
+                self.conversation.replace_reply(retrying["wrapper"], reason, muted=False,
+                                                copyable=True, retry_state="failed")
+            else:
+                self.conversation.append_message(reason)
+
         if attach and (editor.preview_pending or editor.preview_error):
-            self.conversation.append_message(tr("当前预览尚未就绪，请稍后发送或取消附图。"))
+            abort_before_send(tr("当前预览尚未就绪，请稍后发送或取消附图。"))
             return
         local = loaded and self.scope.currentIndex() == 1
         fields = LOCAL_FIELDS if local else FIELDS
         mask_index = editor.local_tone.layer_list.currentRow() if local else None
         mask = editor.local_tone.active_mask() if local else None
         if local and (mask is None or not mask.visible):
-            self.conversation.append_message(tr("请在「局部调色」中选中并显示一个蒙版，再发送。"))
+            abort_before_send(tr("请在「局部调色」中选中并显示一个蒙版，再发送。"))
             return
         edits = editor.settings() if loaded else None
         base = slider_values(fields, edits, mask) if loaded else {}
@@ -704,20 +813,63 @@ class AssistantPanel(QWidget):
             try:
                 content.append({"type": "image_url", "image_url": {"url": preview_url(editor)}})
             except ValueError as error:
-                self.conversation.append_message(str(error))
+                abort_before_send(str(error))
                 return
-        editing = self.editing_message
-        index = len(self.messages) if editing is None else editing.property("historyIndex")
         messages = [{"role": "system", "content": INSTRUCTIONS + "\nCurrent editor state: " + context},
                     *self.messages[max(0, index - 16):index], {"role": "user", "content": content if attach else prompt}]
-        bubble = self.conversation.append_message(prompt, user=True)
-        self.pending_message, self.pending_prompt = bubble, prompt
-        self.input.clear()
+        if retrying is None:
+            self.clear_retry_button()
+            bubble = self.conversation.append_message(prompt, user=True)
+            bubble.setProperty("historyIndex", index)
+            self.pending_message, self.pending_prompt = bubble, prompt
+            self.pending_context = {"bubble": bubble, "prompt": prompt, "attach": attach,
+                                    "editing": editing, "index": index}
+            self.input.clear()
+        else:
+            retry_wrapper = retrying["wrapper"]
+            self.retrying_wrapper = retry_wrapper
+            retry_wrapper.retry_error.hide()
+            retry_wrapper.retry_button.set_loading()
+            if editing is not None:
+                bubble = self.conversation.append_message(prompt, user=True, before=retry_wrapper)
+                bubble.setProperty("historyIndex", index)
+                self.pending_message, self.pending_prompt = bubble, prompt
+                self.pending_context = {"bubble": bubble, "prompt": prompt, "attach": attach,
+                                        "editing": editing, "index": index}
+                self.input.clear()
+            else:
+                bubble = retrying["bubble"]
+                self.pending_context = {"bubble": bubble, "prompt": prompt, "attach": attach,
+                                        "editing": None, "index": index}
 
         def fail(message):
             self.identity_button.set_activity("idle")
-            self.conversation.append_message(message, completes_request=True)
+            if self.retrying_wrapper is not None:
+                wrapper, self.retrying_wrapper = self.retrying_wrapper, None
+                if editing is not None and self.pending_message is not None:
+                    self.restore_pending_input()
+                else:
+                    self.pending_context = None
+                    self.pending_prompt = ""
+                self.conversation.replace_reply(wrapper, message, muted=False, copyable=True, retry_state="failed")
+                self.update_send()
+                return
+            self.pending_context = None
+            if editing is None:
+                self.pending_message = None
+                self.pending_prompt = ""
+                wrapper = self.conversation.append_message(message, completes_request=True,
+                                                           copyable=True, retryable=True)
+                self.retry_target = {"wrapper": wrapper, "bubble": bubble, "prompt": prompt, "attach": attach,
+                                     "editing": None, "index": index, "remove_on_submit": False}
+                self.update_send()
+                return
             self.restore_pending_input()
+            wrapper = self.conversation.append_message(message, completes_request=True,
+                                                       copyable=True, retryable=True)
+            self.retry_target = {"wrapper": wrapper, "bubble": None, "prompt": prompt, "attach": attach,
+                                 "editing": editing, "index": index, "remove_on_submit": True}
+            self.update_send()
 
         def present(action, message, changes):
             self.expire_proposal()
@@ -732,11 +884,18 @@ class AssistantPanel(QWidget):
                     self.input.setPlainText(self.saved_input)
                 self.saved_input = ""
             bubble.setProperty("historyIndex", index)
-            self.pending_message, self.pending_prompt = None, ""
+            self.pending_message = self.pending_context = None
+            self.pending_prompt = ""
             if attach:
                 self.attach.setChecked(False)
             self.identity_button.set_activity("reply")
-            self.conversation.append_message(message, completes_request=True)
+            if self.retrying_wrapper is not None:
+                wrapper, self.retrying_wrapper = self.retrying_wrapper, None
+                self.retry_target = None
+                self.success_retry = wrapper
+                self.conversation.replace_reply(wrapper, message, muted=False, copyable=True, retry_state="success")
+            else:
+                self.conversation.append_message(message, completes_request=True)
             plan = json.dumps({"action": action, "message": message, "changes": changes}, ensure_ascii=False)
             self.messages.extend(({"role": "user", "content": prompt}, {"role": "assistant", "content": plan}))
             self.update_send()
@@ -791,7 +950,7 @@ class AssistantPanel(QWidget):
                 self.background_job = BackgroundEdit(self, changes["color"], edits, revision, completed)
                 self.background_job.start()
                 return
-            if "beauty" not in changes:
+            if changes.get("beauty", 0) <= 0:
                 present(action, message, changes)
                 return
 
@@ -801,7 +960,11 @@ class AssistantPanel(QWidget):
                 elif detection_error:
                     fail(tr("人脸检测失败：{reason}", reason=detection_error))
                 elif count == 0:
-                    present("chat", tr("未检测到人脸"), {})
+                    remaining = {key: value for key, value in changes.items() if key != "beauty"}
+                    if remaining:
+                        present(action, f"{message}\n\n{tr('未检测到人脸，已跳过人脸磨皮。')}", remaining)
+                    else:
+                        present("chat", tr("未检测到人脸"), {})
                 else:
                     present(action, message, changes)
 
@@ -810,7 +973,8 @@ class AssistantPanel(QWidget):
         reply = self.client.request(self.address, self.model, self.secret, messages, finished)
         self.request = reply
         self.identity_button.set_activity("thinking")
-        self.conversation.begin_wait(self.identity_button.icon())
+        if retrying is None:
+            self.conversation.begin_wait(self.identity_button.icon())
         self.update_send()
 
     def card_action(self, card):
