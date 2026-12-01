@@ -27,6 +27,7 @@ class ToneSettings:
     channel_curves: tuple[tuple[int, ...], ...] = (CURVE_X,) * 3
     shadows: int = 0
     highlights: int = 0
+    vibrance: int = 0
 
     def __post_init__(self):
         if len(self.hsl) < len(NEUTRAL_HSL):
@@ -61,6 +62,9 @@ def adjust_hsl(image: np.ndarray, settings: ToneSettings) -> np.ndarray:
     hue = hls[..., 0].copy()
     # Select color ranges from the input so overlapping adjustments remain independent.
     chroma_weight = np.minimum(1, hls[..., 2] * 5)
+    if settings.vibrance:
+        saturation = hls[..., 2]
+        saturation *= 1 + (settings.vibrance / 100) * (1 - saturation)
     hls[..., 2] *= 1 + settings.saturation / 100
 
     for (center, radius), (shift, saturation, lightness) in zip(HUE_BANDS, settings.hsl):
@@ -99,7 +103,7 @@ def _tone_levels(image: np.ndarray, settings: ToneSettings) -> np.ndarray:
         bright_weight = np.maximum(2 * light - 1, 0) ** 2
         rgb += ((settings.shadows * dark_weight + settings.highlights * bright_weight) / 320)[..., None]
     np.clip(rgb, 0, 1, out=rgb)
-    if settings.saturation or any(any(channel) for channel in settings.hsl):
+    if settings.saturation or settings.vibrance or any(any(channel) for channel in settings.hsl):
         rgb = adjust_hsl(rgb, settings)
     return np.clip(np.rint(rgb * 255), 0, 255).astype(np.uint8)
 
@@ -134,7 +138,7 @@ def apply_tone(image: np.ndarray, settings: ToneSettings) -> np.ndarray:
     if settings == ToneSettings():
         return image
 
-    needs_rgb = (settings.brilliance or settings.shadows or settings.highlights or settings.saturation
+    needs_rgb = (settings.brilliance or settings.shadows or settings.highlights or settings.saturation or settings.vibrance
                  or any(any(channel) for channel in settings.hsl))
     if image.dtype == np.uint8 and image.ndim == 3 and image.shape[2] == 3 and image.size and not needs_rgb:
         lut = _channel_lut(settings)

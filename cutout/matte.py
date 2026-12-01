@@ -27,6 +27,7 @@ class CutoutStage(Enum):
     PREPARE_MODEL = "准备抠图模型"
     DOWNLOAD_MODEL = "下载抠图模型"
     INFERENCE = "本地抠图"
+    FINISHING = "结束抠图任务"
 
 
 class ModelStatus(Enum):

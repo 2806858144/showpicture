@@ -1,18 +1,18 @@
 from math import ceil, pi, sin
 from random import sample
 
-from PySide6.QtCore import QElapsedTimer, QPoint, QPointF, QRect, QTime, Qt, QVariantAnimation, Signal
-from PySide6.QtGui import QPainter, QPen, QTextOption
+from PySide6.QtCore import QElapsedTimer, QEvent, QPoint, QPointF, QRect, QTime, QTimer, Qt, QVariantAnimation, Signal
+from PySide6.QtGui import QColor, QPainter, QPen, QTextOption
 from PySide6.QtWidgets import (
     QFrame, QGraphicsEffect, QGridLayout, QHBoxLayout, QLabel, QScrollArea, QSizePolicy,
-    QApplication, QStackedWidget, QTextEdit, QToolButton, QVBoxLayout, QWidget,
+    QApplication, QStackedWidget, QStyle, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from tone.local import MASK_NAMES
-from .assistant_client import FIELDS, LOCAL_FIELDS, slider_values
+from .assistant_client import FIELDS, LOCAL_FIELDS, NONNEGATIVE_FIELDS, slider_values
 from .i18n import tr
 from .theme_transition import ease_out_curve, motion_enabled, spring_position
-from .widgets import KeyboardFocusButton
+from .widgets import KeyboardFocusButton, KeyboardFocusToolButton, paint_check_mark
 
 
 # Each row pairs a learning prompt with one for an open photo.
@@ -42,16 +42,17 @@ class MessageText(QTextEdit):
         self.setObjectName("assistantUser" if user else "assistantReply")
         self.setReadOnly(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
-        self.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         self.document().setDocumentMargin(0)
-        if user:
-            natural = max((self.fontMetrics().horizontalAdvance(line) for line in text.splitlines()), default=0)
-            self.setMaximumWidth(min(230, natural + 4))
         self.document().documentLayout().documentSizeChanged.connect(self.fit_document)
         self.setPlainText(text)
+
+    def fit_bubble(self, viewport_width):
+        metrics = self.fontMetrics()
+        natural = max((metrics.horizontalAdvance(line) for line in self.toPlainText().splitlines()), default=0)
+        self.setFixedWidth(min(max(32, round(viewport_width * .82) - 20), natural + 10))
 
     def fit_document(self):
         margins = self.contentsMargins()
@@ -67,24 +68,41 @@ class MessageText(QTextEdit):
         event.ignore()
 
 
-class MessageAction(QToolButton):
+class MessageAction(KeyboardFocusToolButton):
     def __init__(self, caption):
         super().__init__()
         self.caption = caption
         self.setObjectName("assistantMessageAction")
         self.setFixedSize(23, 23)
+        self.feedback = QTimer(self, singleShot=True, interval=1400)
+        self.feedback.timeout.connect(self.refresh)
         self.refresh()
 
     def refresh(self):
-        self.setAccessibleName(tr(self.caption))
-        self.setToolTip(tr(self.caption))
+        caption = tr("已复制" if self.feedback.isActive() else self.caption)
+        self.setAccessibleName(caption)
+        self.setToolTip(caption)
+        self.update()
+
+    def copy_text(self, text):
+        QApplication.clipboard().setText(text)
+        self.feedback.start()
+        self.refresh()
 
     def paintEvent(self, event):
         super().paintEvent(event)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        state = self.style_option().state
+        colors = self.window().colors
+        active = state & (QStyle.StateFlag.State_MouseOver | QStyle.StateFlag.State_HasFocus)
+        ink = colors["text" if active else "muted"] if self.isEnabled() else colors["disabled_text"]
+        if self.feedback.isActive():
+            paint_check_mark(painter, self.rect(), QColor(colors["accent_label"]))
+            painter.end()
+            return
         painter.translate(3, 3)
-        painter.setPen(QPen(self.palette().buttonText().color(), 1.3, Qt.PenStyle.SolidLine,
+        painter.setPen(QPen(QColor(ink), 1.3, Qt.PenStyle.SolidLine,
                             Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         if self.caption == "复制消息":
             painter.drawRoundedRect(2, 5, 9, 10, 2, 2)
@@ -207,14 +225,14 @@ class MessageEntrance(QGraphicsEffect):
 class AdjustmentCard(QFrame):
     requested = Signal()
 
-    def __init__(self, changes, tone, mask_index=None, *, beauty=0, face_frame=None, background=None):
+    def __init__(self, changes, edits, *, mask=None, mask_index=None, face_frame=None, background=None):
         super().__init__()
         self.setObjectName("assistantCard")
         self.changes = changes
         self.face_frame = face_frame
         self.background = background
         self.mask_index = mask_index
-        self.mask_kind = tone.kind if mask_index is not None else None
+        self.mask_kind = mask.kind if mask is not None else None
         self.names = {}
         self.old_values = {}
         grid = QGridLayout(self)
@@ -231,7 +249,7 @@ class AdjustmentCard(QFrame):
             grid.addWidget(self.old_values[key], row, 1, Qt.AlignmentFlag.AlignRight)
             grid.addWidget(QLabel("→"), row, 2)
             grid.addWidget(QLabel(format_value(value, key)), row, 3, Qt.AlignmentFlag.AlignRight)
-        self.set_before(tone, beauty)
+        self.set_before(edits, mask)
         self.status = QLabel()
         self.status.setObjectName("assistantMuted")
         self.button = KeyboardFocusButton()
@@ -242,8 +260,8 @@ class AdjustmentCard(QFrame):
         grid.addWidget(self.button, row, 1, 1, 3)
         self.set_state("pending")
 
-    def set_before(self, tone, beauty=0):
-        for key, value in slider_values(self.changes, tone, beauty).items():
+    def set_before(self, edits, mask=None):
+        for key, value in slider_values(self.changes, edits, mask).items():
             self.old_values[key].setText(format_value(value, key))
 
     def set_state(self, state):
@@ -272,7 +290,7 @@ class AdjustmentCard(QFrame):
 
 
 def format_value(value, key):
-    return f"{value:+d}" if value and key != "beauty" else str(value)
+    return f"{value:+d}" if value and key not in NONNEGATIVE_FIELDS else str(value)
 
 
 class Conversation(QStackedWidget):
@@ -310,6 +328,8 @@ class Conversation(QStackedWidget):
         self.addWidget(welcome)
 
         self.waiting = None
+        self.wait_stage = None
+        self.editing_enabled = True
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -320,6 +340,7 @@ class Conversation(QStackedWidget):
         self.feed.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.feed.setSpacing(12)
         self.scroll.setWidget(body)
+        self.scroll.viewport().installEventFilter(self)
         self.addWidget(self.scroll)
         self.follow = True
         self.arrival = QElapsedTimer()
@@ -368,6 +389,15 @@ class Conversation(QStackedWidget):
 
         for action in self.findChildren(MessageAction):
             action.refresh()
+        self.refresh_wait_stage()
+
+    def set_editing_enabled(self, enabled):
+        if self.editing_enabled == enabled:
+            return
+        self.editing_enabled = enabled
+        for action in self.findChildren(MessageAction):
+            if action.caption == "编辑消息":
+                action.setEnabled(enabled)
 
     def update_examples(self):
         for button, (learning, editing) in zip(self.examples, self.selected_examples):
@@ -393,13 +423,25 @@ class Conversation(QStackedWidget):
         layout.addWidget(self.waiting)
         self.feed.addWidget(slot)
 
-    def set_wait_stage(self, text):
-        if self.waiting is not None:
+    def set_wait_stage(self, source, **fields):
+        self.wait_stage = source, fields
+        self.refresh_wait_stage()
+
+    def refresh_wait_stage(self):
+        if self.wait_stage is not None and self.waiting is not None:
+            source, fields = self.wait_stage
+            text = tr(source, **{name: tr(value) for name, value in fields.items()})
             layout = self.waiting.parentWidget().layout()
             if layout.count() == 1:
                 layout.addWidget(message_label(text, "assistantMuted"))
             else:
                 layout.itemAt(1).widget().setText(text)
+
+    def end_wait(self):
+        if self.waiting is not None:
+            slot = self.waiting.parentWidget()
+            self.waiting = self.wait_stage = None
+            self.remove_message(slot)
 
     def append_message(self, text, user=False, *, completes_request=False):
         wrapper = QWidget()
@@ -409,6 +451,7 @@ class Conversation(QStackedWidget):
         block.setSpacing(2)
         message = MessageText(text, user)
         if user:
+            message.fit_bubble(self.scroll.viewport().width())
             bubble = QFrame()
             bubble.setObjectName("assistantUserBubble")
             content = QVBoxLayout(bubble)
@@ -425,10 +468,11 @@ class Conversation(QStackedWidget):
         stamp.setObjectName("assistantMuted")
         row.addWidget(stamp)
         copy = MessageAction("复制消息")
-        copy.clicked.connect(lambda: QApplication.clipboard().setText(text))
+        copy.clicked.connect(lambda: copy.copy_text(text))
         row.addWidget(copy)
         if user:
             edit = MessageAction("编辑消息")
+            edit.setEnabled(self.editing_enabled)
             edit.clicked.connect(lambda: self.edit_requested.emit(wrapper, text))
             row.addWidget(edit)
         else:
@@ -441,6 +485,7 @@ class Conversation(QStackedWidget):
         animate = self.begin_arrival()
         if completes_request and self.waiting is not None:
             indicator, self.waiting = self.waiting, None
+            self.wait_stage = None
             slot = indicator.parentWidget().layout()
             if slot.count() > 1:
                 stage = slot.takeAt(1).widget()
@@ -463,11 +508,16 @@ class Conversation(QStackedWidget):
                 MessageEntrance(wrapper, 220, rise=9)
         return wrapper
 
-    def remove_from(self, widget):
+    def remove_message(self, widget):
+        self.feed.removeWidget(widget)
+        widget.hide()
+        widget.deleteLater()
+
+    def remove_from(self, widget, *, keep):
         index = self.feed.indexOf(widget)
         if index < 0:
             return
-        while self.feed.count() > index:
+        for _ in range(index, self.feed.indexOf(keep)):
             old = self.feed.takeAt(index).widget()
             old.hide()
             old.deleteLater()
@@ -502,9 +552,15 @@ class Conversation(QStackedWidget):
             self.finish_entrances()
         super().resizeEvent(event)
 
+    def eventFilter(self, watched, event):
+        if watched is self.scroll.viewport() and event.type() == QEvent.Type.Resize:
+            for message in self.scroll.widget().findChildren(MessageText, "assistantUser"):
+                message.fit_bubble(event.size().width())
+        return super().eventFilter(watched, event)
+
     def clear(self):
         self.finish_entrances()
-        self.waiting = None
+        self.waiting = self.wait_stage = None
         while self.feed.count():
             widget = self.feed.takeAt(0).widget()
             widget.hide()

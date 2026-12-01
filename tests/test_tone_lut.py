@@ -64,3 +64,12 @@ def test_luminance_adjustment_does_not_use_independent_channel_lut(monkeypatch):
     monkeypatch.setattr(adjustments, "_channel_lut", unexpected)
     result = apply_tone(rgb, ToneSettings(shadows=100))
     assert result[0, 0, 0] > result[0, 1, 0]
+
+
+def test_vibrance_leaves_grays_and_full_saturation_and_adjusts_muted_colors():
+    rgb = np.array([[[128, 128, 128], [153, 128, 103], [255, 128, 0]]], dtype=np.uint8)
+    raised = apply_tone(rgb, ToneSettings(vibrance=60))
+    lowered = apply_tone(rgb, ToneSettings(vibrance=-60))
+    np.testing.assert_array_equal(raised[0, ::2], rgb[0, ::2])
+    np.testing.assert_array_equal(lowered[0, ::2], rgb[0, ::2])
+    assert np.ptp(raised[0, 1]) > np.ptp(rgb[0, 1]) > np.ptp(lowered[0, 1])

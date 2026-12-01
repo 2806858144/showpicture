@@ -3,14 +3,16 @@ from functools import lru_cache
 from PySide6.QtCore import Property, QEasingCurve, QEvent, QPointF, QPropertyAnimation, QRectF, QSignalBlocker, QTimer, Qt
 from PySide6.QtGui import QBrush, QColor, QCursor, QImage, QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QPolygonF
 from PySide6.QtWidgets import (
-    QAbstractScrollArea, QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QGraphicsOpacityEffect,
+    QAbstractScrollArea, QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDialogButtonBox,
+    QDoubleSpinBox, QGraphicsOpacityEffect,
     QHBoxLayout, QLabel, QPushButton, QScrollArea, QScrollBar, QSizePolicy, QSlider, QSpinBox,
     QStyle, QStyledItemDelegate, QStyleOptionButton, QStyleOptionComboBox, QStyleOptionSlider,
-    QStyleOptionSpinBox, QStyleOptionViewItem, QStylePainter, QTabBar, QToolButton, QVBoxLayout, QWidget,
+    QStyleOptionSpinBox, QStyleOptionToolButton, QStyleOptionViewItem, QStylePainter, QTabBar, QToolButton,
+    QVBoxLayout, QWidget,
 )
 
 from .dropdown_motion import NativeDropdownMotion, without_native_effect
-from .i18n import describe
+from .i18n import describe, tr
 from .liquid_glass import GlassPane, MENU_GLASS, glass_enabled
 from .shortcut_bindings import shortcut_matches
 from .theme import DARK
@@ -49,6 +51,37 @@ class KeyboardFocusButton(QPushButton):
         super().initStyleOption(option)
         if not option.state & QStyle.StateFlag.State_KeyboardFocusChange:
             option.state &= ~QStyle.StateFlag.State_HasFocus
+
+
+class KeyboardFocusToolButton(QToolButton):
+    def __init__(self):
+        super().__init__()
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def style_option(self):
+        option = QStyleOptionToolButton()
+        self.initStyleOption(option)
+        if not option.state & QStyle.StateFlag.State_KeyboardFocusChange:
+            option.state &= ~QStyle.StateFlag.State_HasFocus
+        return option
+
+    def paintEvent(self, event):
+        painter = QStylePainter(self)
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ToolButton, self.style_option())
+        painter.end()
+
+
+def save_cancel_buttons(dialog):
+    buttons = QDialogButtonBox(dialog)
+    save = KeyboardFocusButton(tr("保存"))
+    cancel = KeyboardFocusButton(tr("取消"))
+    cancel.setAutoDefault(False)
+    buttons.addButton(save, QDialogButtonBox.ButtonRole.AcceptRole)
+    buttons.addButton(cancel, QDialogButtonBox.ButtonRole.RejectRole)
+    save.setDefault(True)
+    buttons.accepted.connect(dialog.accept)
+    buttons.rejected.connect(dialog.reject)
+    return buttons, save
 
 
 class CheckBox(QCheckBox):

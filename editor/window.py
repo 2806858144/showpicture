@@ -825,7 +825,7 @@ class EditorWindow(QMainWindow):
         for index in range(self.tabs.count()):
             page = self.tabs.widget(index)
             page.setEnabled(loaded or page is self.assistant)
-        self.assistant.attach.setEnabled(loaded)
+        self.assistant.update_send()
         self.assistant.sync_selection()
         self.assistant.sync_undo()
         self.tool_navigation.set_editing_available(loaded)
@@ -1239,7 +1239,18 @@ class EditorWindow(QMainWindow):
         self.clear_file_message()
         self.pool.start(self.cutout_task)
 
+    def cancel_cutout(self, handler):
+        if self.cutout_task is None or self.cutout_result_handler != handler:
+            return
+        self.cutout_result_handler = None
+        self.discard_cutout_result = True
+        self.cutout_task.cancelled.set()
+        self.cutout.set_activity(CutoutStage.FINISHING)
+        self.update_status()
+
     def update_cutout_stage(self, stage: CutoutStage) -> None:
+        if self.cutout_task is None or self.cutout_task.cancelled.is_set():
+            return
         if self.cutout.stage is not stage:
             self.cutout.set_activity(stage)
             if self.assistant.background_job is not None:

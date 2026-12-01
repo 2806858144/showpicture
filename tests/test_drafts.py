@@ -15,7 +15,7 @@ from tone.local import LocalMask
 
 
 MODERN_EDITS = EditSettings(
-    crop=(0.15, 0.1, 0.85, 0.9), crop_ratio=(2, 3), tone=ToneSettings(exposure=17),
+    crop=(0.15, 0.1, 0.85, 0.9), crop_ratio=(2, 3), tone=ToneSettings(exposure=17, vibrance=24),
     texts=(TextSettings(content="草稿文字", visible=False),),
     local_masks=(LocalMask(exposure=21, contrast=18, highlights=-12, shadows=10, visible=False),),
     repair_strokes=(RepairStroke(((0.5, 0.5),), 39),),
@@ -27,12 +27,15 @@ def write_draft(path, payload):
     path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
 
-@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6, 7, DRAFT_VERSION])
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6, 7, 8, DRAFT_VERSION])
 def test_load_draft_versions(tmp_path, version):
     source = tmp_path / "原图.png"
     draft = tmp_path / "测试.showpicture"
     fields = asdict(MODERN_EDITS)
     expected = MODERN_EDITS
+    if version <= 8:
+        del fields["tone"]["vibrance"]
+        expected = replace(expected, tone=replace(expected.tone, vibrance=0))
     if version == 1:
         del fields["local_masks"]
         expected = replace(expected, local_masks=())
@@ -71,6 +74,7 @@ def test_load_draft_versions(tmp_path, version):
     ("local_masks", [{**asdict(LocalMask()), "visible": 1}]),
     ("local_masks", [{**asdict(LocalMask()), "contrast": 101}]),
     ("tone", {**asdict(ToneSettings()), "curve": [0, 50, 90, 200, 260]}),
+    ("tone", {**asdict(ToneSettings()), "vibrance": 101}),
 ])
 def test_reject_invalid_edit_parameters(tmp_path, field, value):
     edits = asdict(EditSettings())

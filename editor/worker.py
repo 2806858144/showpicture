@@ -1,3 +1,5 @@
+from threading import Event
+
 import cv2
 from PySide6.QtCore import QBuffer, QIODevice, QObject, QRunnable, QSize, Qt, Signal
 from PySide6.QtGui import QImage, QImageReader
@@ -45,10 +47,16 @@ class CutoutTask(QRunnable):
         super().__init__()
         self.original = original
         self.signals = CutoutSignals()
+        self.cancelled = Event()
+
+    def report_stage(self, stage):
+        if self.cancelled.is_set():
+            raise InterruptedError
+        self.signals.stage_changed.emit(stage)
 
     def run(self):
         try:
-            matte = estimate_matte(self.original, self.signals.stage_changed.emit)
+            matte = "" if self.cancelled.is_set() else estimate_matte(self.original, self.report_stage)
         except Exception as error:
             self.signals.finished.emit("", str(error) or type(error).__name__)
         else:

@@ -993,19 +993,20 @@ QToolButton#avatarChoice {
 }
 QToolButton#avatarChoice:hover, QToolButton#avatarChoice:focus { background: $hover; }
 QToolButton#avatarChoice:checked { background: $text_selected; border-color: $accent; }
+QToolButton#avatarChoice:checked:focus { background: $hover; }
 QLabel#assistantMuted { color: $muted; font-size: 9pt; }
 QPushButton#assistantConfig, QPushButton#assistantAction, QPushButton#assistantAttach {
     min-height: 24px; padding: 2px 8px; border: none; border-radius: 6px;
     background: transparent; color: $muted;
 }
-QPushButton#assistantConfig:hover { background: $hover; }
+QPushButton#assistantConfig:hover, QPushButton#assistantConfig:focus { background: $hover; }
 QPushButton#assistantConfig, QPushButton#assistantAction { color: $accent_label; }
 QPushButton#assistantExample {
     min-height: 34px; padding: 2px 10px; text-align: left;
     background: $toolbar; border: 1px solid $border; border-radius: 8px;
 }
 QPushButton#assistantExample:hover, QPushButton#assistantExample:focus,
-QPushButton#assistantAction:hover, QPushButton#assistantAction:focus,
+QPushButton#assistantAction:enabled:hover, QPushButton#assistantAction:focus,
 QPushButton#assistantAttach:enabled:hover, QPushButton#assistantAttach:focus { background: $hover; }
 QFrame#assistantComposer, QFrame#assistantCard {
     background: $toolbar; border: 1px solid $border; border-radius: 12px;
@@ -1017,10 +1018,11 @@ QPlainTextEdit#assistantInput, QPlainTextEdit#assistantInput QWidget#qt_scrollar
 QPushButton#assistantAttach { border: 1px solid $border; border-radius: 9px; padding: 1px 8px; }
 QPushButton#assistantAttach:checked { color: $text_selected_label; background: $text_selected; }
 QPushButton#assistantAttach:disabled { color: $disabled_text; }
+QPushButton#assistantAction:disabled { color: $disabled_text; }
 QTextEdit#assistantReply, QTextEdit#assistantReply QWidget#qt_scrollarea_viewport { background: transparent; border: none; padding: 0; }
 QTextEdit#assistantUser, QTextEdit#assistantUser QWidget#qt_scrollarea_viewport { background: transparent; color: $text_selected_label; border: none; padding: 0; }
 QToolButton#assistantMessageAction { background: transparent; color: $muted; border: none; border-radius: 4px; }
-QToolButton#assistantMessageAction:hover, QToolButton#assistantMessageAction:focus { background: $hover; color: $text; }
+QToolButton#assistantMessageAction:enabled:hover, QToolButton#assistantMessageAction:focus { background: $hover; color: $text; }
 QFrame#assistantUserBubble {
     background: $text_selected; border-radius: 12px;
 }

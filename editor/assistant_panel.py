@@ -2,24 +2,27 @@ import json
 from dataclasses import replace
 from math import ceil
 
-from PySide6.QtCore import QBuffer, QEvent, QIODevice, QPointF, QSize, Qt, Signal, Slot
+from PySide6.QtCore import QBuffer, QEvent, QIODevice, QPointF, QRectF, QSize, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QTextCursor
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
-    QPushButton, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
+    QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit,
+    QSizePolicy, QStyle, QVBoxLayout, QWidget,
 )
 
-from fileio.images import to_array, to_qimage
+from fileio.images import has_transparency, to_array, to_qimage
 from overlay.annotations import add_overlays
 from tone.local import MASK_NAMES
 from .assistant_avatar import AvatarButton
 from .assistant_background import BackgroundEdit
-from .assistant_client import AssistantClient, FIELDS, INSTRUCTIONS, LOCAL_FIELDS, endpoint, parse_plan, slider_values
+from .assistant_client import (
+    AssistantClient, FIELDS, INSTRUCTIONS, LOCAL_FIELDS, NONNEGATIVE_FIELDS, endpoint, endpoint_origin,
+    http_host_kind, parse_plan, slider_values,
+)
 from .i18n import tr
 from .assistant_identity import Identity, IdentityDialog, avatar_icon
 from .assistant_conversation import AdjustmentCard, Conversation
 from .tool_navigation import tool_icon
-from .widgets import DropdownBox, KeyboardFocusButton
+from .widgets import DropdownBox, KeyboardFocusButton, KeyboardFocusToolButton, save_cancel_buttons
 
 
 def credential(address, new_value=None):
@@ -51,8 +54,9 @@ class AssistantConfig(QDialog):
         self.model = QLineEdit(panel.model)
         self.secret = QLineEdit(panel.secret)
         self.secret.setEchoMode(QLineEdit.EchoMode.Password)
-        self.address.textEdited.connect(lambda _: self.secret.clear())
-        self.reveal = QPushButton(tr("显示"))
+        self.secret_edited = False
+        self.secret.textEdited.connect(self.mark_secret_edited)
+        self.reveal = KeyboardFocusButton(tr("显示"))
         self.reveal.setCheckable(True)
         self.reveal.setAutoDefault(False)
         self.reveal.setAccessibleName(tr("显示或隐藏密钥"))
@@ -71,9 +75,15 @@ class AssistantConfig(QDialog):
             layout.addSpacing(16)
             field.textChanged.connect(self.clear_result)
 
+        self.lan_notice = QLabel(tr("局域网 HTTP 会以明文发送 API Key 和请求内容。"))
+        self.lan_notice.setWordWrap(True)
+        layout.addWidget(self.lan_notice)
+        self.address.textChanged.connect(self.update_lan_notice)
+        self.address.editingFinished.connect(self.sync_secret)
+        self.update_lan_notice()
         checks = QHBoxLayout()
         checks.setSpacing(10)
-        self.test = QPushButton(tr("测试连接"))
+        self.test = KeyboardFocusButton(tr("测试连接"))
         self.test.setAutoDefault(False)
         self.test.clicked.connect(self.test_connection)
         checks.addWidget(self.test)
@@ -93,19 +103,35 @@ class AssistantConfig(QDialog):
         divider.setFixedHeight(1)
         layout.addWidget(divider)
         layout.addSpacing(14)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons, save = save_cancel_buttons(self)
         buttons.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         buttons.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-        save = buttons.button(QDialogButtonBox.StandardButton.Save)
         save.setObjectName("primary")
-        save.setDefault(True)
-        buttons.accepted.connect(self.save)
-        buttons.rejected.connect(self.reject)
         footer = QHBoxLayout()
         footer.addStretch()
         footer.addWidget(buttons)
         layout.addLayout(footer)
         self.resize(440, self.sizeHint().height())
+
+    def mark_secret_edited(self):
+        self.secret_edited = True
+
+    def update_lan_notice(self):
+        try:
+            scheme, host, _ = endpoint_origin(self.address.text())
+        except ValueError:
+            self.lan_notice.hide()
+        else:
+            self.lan_notice.setVisible(scheme == "http" and http_host_kind(host) == "lan")
+
+    def sync_secret(self):
+        if self.secret_edited or not self.panel.address:
+            return
+        try:
+            same_origin = endpoint_origin(self.address.text()) == endpoint_origin(self.panel.address)
+        except ValueError:
+            return
+        self.secret.setText(self.panel.secret if same_origin else "")
 
     def toggle_secret(self, visible):
         self.secret.setEchoMode(QLineEdit.EchoMode.Normal if visible else QLineEdit.EchoMode.Password)
@@ -125,9 +151,12 @@ class AssistantConfig(QDialog):
         self.error.show()
 
     def values(self):
-        if not self.model.text().strip():
+        model = self.model.text().strip()
+        if not model:
             raise ValueError(tr("请填写模型名称。"))
-        return endpoint(self.address.text()), self.model.text().strip(), self.secret.text().strip()
+        address = endpoint(self.address.text())
+        self.sync_secret()
+        return address, model, self.secret.text().strip()
 
     def test_connection(self):
         try:
@@ -156,7 +185,7 @@ class AssistantConfig(QDialog):
         self.clear_result()
         super().done(result)
 
-    def save(self):
+    def accept(self):
         try:
             address, model, secret = self.values()
             credential(address, secret)
@@ -166,11 +195,13 @@ class AssistantConfig(QDialog):
         except Exception:
             self.show_error(tr("无法保存 API Key 到系统凭据库。"))
             return
+        target_changed = (address, model) != (self.panel.address, self.panel.model)
         self.panel.address, self.panel.model, self.panel.secret = address, model, secret
         self.panel.editor.preferences.setValue("assistant/address", address)
         self.panel.editor.preferences.setValue("assistant/model", model)
-        self.panel.reset_session()
-        self.accept()
+        if target_changed:
+            self.panel.reset_session()
+        super().accept()
 
 
 def preview_image(editor, edge):
@@ -185,11 +216,12 @@ def preview_image(editor, edge):
 
 def preview_url(editor):
     image = preview_image(editor, 768)
+    image_format = "PNG" if has_transparency(image) else "JPEG"
     buffer = QBuffer()
     buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-    if not image.save(buffer, "PNG"):
+    if not image.save(buffer, image_format, 85 if image_format == "JPEG" else -1):
         raise ValueError(tr("预览图编码失败。"))
-    return "data:image/png;base64," + bytes(buffer.data().toBase64()).decode("ascii")
+    return f"data:image/{image_format.lower()};base64," + bytes(buffer.data().toBase64()).decode("ascii")
 
 
 def attachment_icon(color, ratio):
@@ -208,10 +240,11 @@ def attachment_icon(color, ratio):
     return pixmap
 
 
-class SendButton(QToolButton):
+class SendButton(KeyboardFocusToolButton):
     def paintEvent(self, event):
         colors = self.window().colors
-        fill = "accent_hover" if self.underMouse() or self.hasFocus() else "accent"
+        focused = self.style_option().state & QStyle.StateFlag.State_HasFocus
+        fill = "accent_hover" if self.underMouse() or focused else "accent"
         ink = "accent_text" if self.isEnabled() else "disabled_text"
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -221,9 +254,14 @@ class SendButton(QToolButton):
         painter.setBrush(QColor(colors[fill if self.isEnabled() else "control"]))
         painter.drawEllipse(QPointF(0, 0), radius, radius)
         painter.setPen(QPen(QColor(colors[ink]), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        painter.drawLine(0, 6, 0, -6)
-        painter.drawLine(0, -6, -5, -1)
-        painter.drawLine(0, -6, 5, -1)
+        if self.property("stopping"):
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(colors[ink]))
+            painter.drawRoundedRect(QRectF(-4, -4, 8, 8), 1.3, 1.3)
+        else:
+            painter.drawLine(0, 6, 0, -6)
+            painter.drawLine(0, -6, -5, -1)
+            painter.drawLine(0, -6, 5, -1)
         painter.end()
 
 
@@ -243,21 +281,31 @@ class AssistantPanel(QWidget):
         self.request = None
         self.face_check = None
         self.background_job = None
+        self.pending_message = None
+        self.pending_prompt = ""
         self.faces_checked.connect(self.face_check_finished, Qt.ConnectionType.QueuedConnection)
         self.proposal = None
         self.selection = None
+        self.auto_scope = True
         self.scope_revision = 0
         self.undo_card = self.undo_before = self.undo_after = None
         self.setObjectName("assistantPanel")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 16)
         layout.setSpacing(9)
-        header = QHBoxLayout()
+        self.header = header = QHBoxLayout()
+        header.setSpacing(5)
         self.identity_button = AvatarButton()
+        self.identity_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.identity_button.setMinimumWidth(57)
         self.identity_button.clicked.connect(self.edit_identity)
-        header.addWidget(self.identity_button)
-        header.addStretch()
-        self.config = QPushButton()
+        header.addWidget(self.identity_button, 1)
+        self.new_conversation = KeyboardFocusButton("+")
+        self.new_conversation.setObjectName("assistantAction")
+        self.new_conversation.setFixedWidth(28)
+        self.new_conversation.clicked.connect(self.reset_session)
+        header.addWidget(self.new_conversation)
+        self.config = KeyboardFocusButton()
         self.config.setObjectName("assistantConfig")
         self.config.clicked.connect(self.configure)
         header.addWidget(self.config)
@@ -278,7 +326,8 @@ class AssistantPanel(QWidget):
         target_row.addWidget(self.scope_label)
         target_row.addWidget(self.scope, 1)
         layout.addWidget(self.scope_row)
-        self.scope.currentIndexChanged.connect(self.invalidate_target)
+        self.scope.currentIndexChanged.connect(self.scope_changed)
+        self.scope.activated.connect(self.remember_scope)
         editor.local_tone.view_changed.connect(self.sync_selection)
         self.composer = composer = QFrame()
         composer.setObjectName("assistantComposer")
@@ -302,6 +351,7 @@ class AssistantPanel(QWidget):
         self.attach.setIconSize(QSize(20, 20))
         self.attach.setToolTip("将当前效果的缩略图发送到配置的接口")
         self.attach.toggled.connect(self.refresh_thumbnail)
+        self.attach.toggled.connect(self.update_send)
         actions.addWidget(self.attach)
         actions.addStretch()
         self.cancel_edit = KeyboardFocusButton("取消编辑")
@@ -314,7 +364,7 @@ class AssistantPanel(QWidget):
         self.send.setFixedSize(32, 32)
         self.send.setAccessibleName("发送")
         self.send.setToolTip("发送")
-        self.send.clicked.connect(self.submit)
+        self.send.clicked.connect(self.send_or_stop)
         self.input.textChanged.connect(self.update_send)
         actions.addWidget(self.send)
         box.addLayout(actions)
@@ -344,8 +394,8 @@ class AssistantPanel(QWidget):
                     return super().eventFilter(watched, event)
                 if modifiers == Qt.KeyboardModifier.ShiftModifier:
                     self.input.insertPlainText("\n")
-                elif not event.isAutoRepeat() and self.send.isEnabled():
-                    self.send.click()
+                elif not event.isAutoRepeat() and not self.busy:
+                    self.submit()
                 return True
         if watched is self.input and event.type() == QEvent.Type.InputMethod:
             self.update_input_hint(event.preeditString())
@@ -359,6 +409,8 @@ class AssistantPanel(QWidget):
         return super().eventFilter(watched, event)
 
     def edit_message(self, widget, text):
+        if self.busy or widget.property("historyIndex") is None:
+            return
         if self.editing_message is None:
             self.saved_input = self.input.toPlainText()
         self.editing_message = widget
@@ -377,14 +429,33 @@ class AssistantPanel(QWidget):
         self.input.moveCursor(QTextCursor.MoveOperation.End)
         self.input.setFocus()
 
+    @property
+    def busy(self):
+        return self.pending_message is not None
+
     def update_send(self):
-        self.send.setEnabled(self.request is None and self.face_check is None and self.background_job is None
-                             and bool(self.input.toPlainText().strip()))
+        busy = self.busy
+        caption = tr("停止请求" if busy else "发送")
+        self.send.setProperty("stopping", busy)
+        self.send.setToolTip(caption)
+        self.send.setAccessibleName(caption)
+        self.send.setEnabled(busy or bool(self.input.toPlainText().strip()))
+        self.send.update()
+        self.cancel_edit.setEnabled(not busy)
+        self.attach.setEnabled(not busy and self.editor.original is not None)
+        self.conversation.set_editing_enabled(not busy)
+        self.new_conversation.setEnabled(bool(self.conversation.feed.count() or self.input.toPlainText()
+                                              or self.attach.isChecked()))
+
+    def send_or_stop(self):
+        if self.busy:
+            self.stop_request()
+        else:
+            self.submit()
 
     def check_faces(self, edits, done):
         analysis = self.editor.face_analysis
         self.face_check = done
-        self.update_send()
 
         def detect():
             try:
@@ -401,7 +472,6 @@ class AssistantPanel(QWidget):
         if done is not self.face_check or self.editor.closing:
             return
         self.face_check = None
-        self.update_send()
         done(count, error)
 
     def refresh_thumbnail(self):
@@ -429,8 +499,7 @@ class AssistantPanel(QWidget):
     def refresh_identity(self):
         name = self.identity.title
         icon = avatar_icon(self.identity.avatar, self.identity.photo)
-        self.identity_button.setText(self.identity_button.fontMetrics().elidedText(
-            name, Qt.TextElideMode.ElideRight, 118).replace("&", "&&"))
+        self.identity_button.setText(name.replace("&", "&&"))
         self.identity_button.set_identity(self.identity)
         if self.conversation.waiting is not None:
             self.conversation.waiting.icon = icon
@@ -440,6 +509,7 @@ class AssistantPanel(QWidget):
         self.identity_button.setAccessibleName(self.identity_button.toolTip())
         self.conversation.mark.setPixmap(icon.pixmap(QSize(44, 44), self.devicePixelRatioF()))
         self.editor.tool_navigation.set_assistant_identity(name, icon)
+        self.update_config_caption()
 
     def refresh(self):
         self.sync_selection()
@@ -452,18 +522,53 @@ class AssistantPanel(QWidget):
         self.resize_input()
         self.refresh_identity()
         configured = bool(self.address and self.model)
-        self.config.setText("" if configured else tr("连接模型"))
         self.config.setIcon(tool_icon(9, self.editor.colors["muted"], self.devicePixelRatioF()) if configured else QIcon())
-        self.config.setAccessibleName(tr("助手配置"))
-        self.config.setToolTip(tr("助手配置") + (" · " + self.model if configured else ""))
+        caption = tr("助手配置" if configured else "连接模型")
+        self.config.setAccessibleName(caption)
+        self.config.setToolTip(caption + (" · " + self.model if configured else ""))
+        title = tr("新对话")
+        self.new_conversation.setAccessibleName(title)
+        self.new_conversation.setToolTip(title)
+        self.cancel_edit.setText(tr("取消编辑"))
         self.conversation.refresh(self.editor.original is not None)
         self.update_send()
 
-    def invalidate_target(self):
-        self.scope_revision += 1
+    def update_config_caption(self):
+        if self.address and self.model:
+            self.config.setText("")
+            return
+        caption = tr("连接模型")
+        margins = self.layout().contentsMargins()
+        name_width = min(144, self.identity_button.sizeHint().width())
+        button_width = self.config.fontMetrics().horizontalAdvance(caption) + 16
+        minimum = (margins.left() + margins.right() + 2 * self.header.spacing()
+                   + self.new_conversation.width() + name_width + button_width)
+        self.config.setText(caption if self.width() >= minimum else tr("连接"))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.update_config_caption()
+
+    def expire_proposal(self):
         if self.proposal is not None:
             self.proposal.set_state("expired")
             self.proposal = None
+
+    def invalidate_target(self):
+        self.scope_revision += 1
+        self.expire_proposal()
+
+    def scope_changed(self):
+        self.invalidate_target()
+        self.update_scope_visibility()
+
+    def remember_scope(self):
+        self.auto_scope = False
+
+    def update_scope_visibility(self):
+        editor = self.editor
+        self.scope_row.setVisible(editor.original is not None
+                                  and (bool(editor.local_tone.masks) or self.scope.currentIndex() == 1))
 
     def sync_selection(self):
         panel = self.editor.local_tone
@@ -473,44 +578,42 @@ class AssistantPanel(QWidget):
                       mask.inverted, mask.visible, self.editor.current_edits.composition_key())
                      if mask is not None else None)
         if selection != self.selection:
-            previous = self.selection
             self.selection = selection
             if self.scope.currentIndex() == 1:
                 self.invalidate_target()
-            elif mask and (previous is None or previous[:2] != selection[:2]):
+            elif mask is not None and mask.visible and self.auto_scope:
+                self.auto_scope = False
                 self.scope.setCurrentIndex(1)
         caption = tr("选中区域")
         if mask is not None:
             caption = tr("区域 {number} · {kind}", number=row + 1, kind=tr(MASK_NAMES[mask.kind]))
         self.scope.setItemText(1, caption)
-        has_regions = self.editor.original is not None and bool(panel.masks)
-        if not has_regions:
-            self.scope.setCurrentIndex(0)
-        self.scope_row.setVisible(has_regions)
-        if self.proposal is not None and self.proposal.mask_index is not None and mask is not None:
-            self.proposal.set_before(mask)
-        if self.proposal is not None and self.proposal.face_frame is not None:
+        self.update_scope_visibility()
+        if self.proposal is not None:
             edits = self.editor.current_edits
-            if self.proposal.face_frame != edits.composition_key():
-                self.proposal.set_state("expired")
-                self.proposal = None
+            if self.proposal.face_frame is not None and self.proposal.face_frame != edits.composition_key():
+                self.expire_proposal()
             else:
-                self.proposal.set_before(edits.tone, edits.beauty)
+                self.proposal.set_before(edits, mask if self.proposal.mask_index is not None else None)
 
     def reset_document_scope(self):
         self.selection = None
+        self.auto_scope = True
         self.scope.setCurrentIndex(0)
 
     def sync_undo(self):
         if self.undo_card is None:
             return
         editor = self.editor
+        applied = editor.current_edits is self.undo_after or any(edit is self.undo_after for edit in editor.history)
+        undone = any(edit is self.undo_after for edit in editor.redo_history)
         available = (editor.history and editor.history[-1] is self.undo_before
-                     and editor.current_edits == self.undo_after and editor.edit_history.group_start is None)
-        undone = (editor.redo_history and editor.redo_history[-1] == self.undo_after
-                  and editor.current_edits == self.undo_before and editor.edit_history.group_start is None)
-        self.undo_card.button.setEnabled(bool(available or undone))
-        self.undo_card.set_state("undone" if undone else "applied")
+                     and editor.current_edits is self.undo_after)
+        redo_available = (editor.redo_history and editor.redo_history[-1] is self.undo_after
+                          and editor.current_edits is self.undo_before)
+        self.undo_card.button.setEnabled(bool((available or redo_available) and editor.edit_history.group_start is None))
+        state = "undone" if undone else "applied" if applied else self.undo_card.state
+        self.undo_card.set_state(state)
 
     def load_secret(self):
         if self.address and not self.key_loaded:
@@ -531,15 +634,28 @@ class AssistantPanel(QWidget):
         self.refresh()
         return bool(result)
 
-    def reset_session(self):
-        if self.background_job is not None:
-            self.background_job.deleteLater()
-            self.background_job = None
-        self.identity_button.set_activity("idle")
-        self.face_check = None
+    def stop_request(self):
         active, self.request = self.request, None
         if active is not None:
             active.abort()
+        self.face_check = None
+        if self.background_job is not None:
+            self.background_job.cancel()
+        self.identity_button.set_activity("idle")
+        self.conversation.end_wait()
+        self.restore_pending_input()
+
+    def restore_pending_input(self):
+        bubble, self.pending_message = self.pending_message, None
+        if bubble is not None:
+            self.conversation.remove_message(bubble)
+            if not self.input.toPlainText():
+                self.input.setPlainText(self.pending_prompt)
+        self.pending_prompt = ""
+        self.update_send()
+
+    def reset_session(self):
+        self.stop_request()
         self.messages.clear()
         self.finish_edit()
         self.conversation.clear()
@@ -550,7 +666,7 @@ class AssistantPanel(QWidget):
 
     def submit(self):
         prompt = self.input.toPlainText().strip()
-        if not prompt or self.request is not None or self.face_check is not None or self.background_job is not None:
+        if not prompt or self.busy:
             return
         if not self.address or not self.model:
             if not self.configure():
@@ -571,7 +687,7 @@ class AssistantPanel(QWidget):
             self.conversation.append_message(tr("请在「局部调色」中选中并显示一个蒙版，再发送。"))
             return
         edits = editor.settings() if loaded else None
-        base = slider_values(fields, mask if local else edits.tone, edits.beauty) if loaded else {}
+        base = slider_values(fields, edits, mask) if loaded else {}
         state = {"document": loaded, "target": "selected_mask" if local else "whole_image",
                  "sliders": base, "attached": attach}
         if loaded and not local:
@@ -590,41 +706,49 @@ class AssistantPanel(QWidget):
             except ValueError as error:
                 self.conversation.append_message(str(error))
                 return
-        if self.editing_message is not None:
-            index = self.editing_message.property("historyIndex")
-            del self.messages[index:]
-            self.conversation.remove_from(self.editing_message)
-            if self.undo_card and self.conversation.feed.indexOf(self.undo_card) < 0:
-                self.undo_card = self.undo_before = self.undo_after = None
-            self.finish_edit()
+        editing = self.editing_message
+        index = len(self.messages) if editing is None else editing.property("historyIndex")
         messages = [{"role": "system", "content": INSTRUCTIONS + "\nCurrent editor state: " + context},
-                    *self.messages[-16:], {"role": "user", "content": content if attach else prompt}]
-        if self.proposal is not None:
-            self.proposal.set_state("expired")
-            self.proposal = None
+                    *self.messages[max(0, index - 16):index], {"role": "user", "content": content if attach else prompt}]
         bubble = self.conversation.append_message(prompt, user=True)
-        bubble.setProperty("historyIndex", len(self.messages))
+        self.pending_message, self.pending_prompt = bubble, prompt
         self.input.clear()
 
         def fail(message):
             self.identity_button.set_activity("idle")
             self.conversation.append_message(message, completes_request=True)
-            if not self.input.toPlainText():
-                self.input.setPlainText(prompt)
+            self.restore_pending_input()
 
-        def present(action, message, changes, content):
+        def present(action, message, changes):
+            self.expire_proposal()
+            if editing is not None:
+                del self.messages[index:]
+                self.conversation.remove_from(editing, keep=bubble)
+                if self.undo_card is not None and self.conversation.feed.indexOf(self.undo_card) < 0:
+                    self.undo_card = self.undo_before = self.undo_after = None
+                self.editing_message = None
+                self.cancel_edit.hide()
+                if not self.input.toPlainText():
+                    self.input.setPlainText(self.saved_input)
+                self.saved_input = ""
+            bubble.setProperty("historyIndex", index)
+            self.pending_message, self.pending_prompt = None, ""
+            if attach:
+                self.attach.setChecked(False)
             self.identity_button.set_activity("reply")
             self.conversation.append_message(message, completes_request=True)
-            self.messages.extend(({"role": "user", "content": prompt}, {"role": "assistant", "content": content}))
-            if changes:
+            plan = json.dumps({"action": action, "message": message, "changes": changes}, ensure_ascii=False)
+            self.messages.extend(({"role": "user", "content": prompt}, {"role": "assistant", "content": plan}))
+            self.update_send()
+            if action in ("suggest", "apply"):
                 latest = editor.settings()
-                current = editor.local_tone.active_mask() if local else latest.tone
+                current = editor.local_tone.active_mask() if local else None
                 face_frame = edits.composition_key() if "beauty" in changes else None
-                card = AdjustmentCard(changes, current, mask_index, beauty=latest.beauty, face_frame=face_frame)
+                card = AdjustmentCard(changes, latest, mask=current, mask_index=mask_index, face_frame=face_frame)
                 self.conversation.append_card(card)
                 card.requested.connect(lambda: self.card_action(card))
                 self.proposal = card
-                current_values = slider_values(changes, current, latest.beauty)
+                current_values = slider_values(changes, latest, current)
                 if (action == "apply" and editor.edit_history.group_start is None
                         and all(value == base[key] for key, value in current_values.items())):
                     self.card_action(card)
@@ -633,7 +757,6 @@ class AssistantPanel(QWidget):
             if self.request is not reply or editor.closing:
                 return
             self.request = None
-            self.update_send()
             try:
                 if error:
                     raise ValueError()
@@ -651,24 +774,25 @@ class AssistantPanel(QWidget):
                     if error:
                         fail(error)
                         return
-                    message = tr("背景已设为{color}。", color=tr(job.caption))
-                    present("chat", message, {}, content)
+                    result = (tr("已恢复原背景。") if job.restore_original else
+                              tr("背景已设为{color}。", color=tr(job.caption)))
+                    present(action, f"{message}\n\n{result}", changes)
                     if job.target != job.before:
                         if self.undo_card is not None:
                             self.undo_card.button.setEnabled(False)
                             self.undo_card.refresh()
-                        card = AdjustmentCard({}, job.target.tone, background=job.caption)
+                        card = AdjustmentCard({}, job.target, background=job.caption)
                         self.conversation.append_card(card)
                         card.requested.connect(lambda: self.card_action(card))
-                        self.undo_card, self.undo_before, self.undo_after = card, editor.history[-1], job.target
+                        self.undo_card = card
+                        self.undo_before, self.undo_after = editor.history[-1], editor.current_edits
                         self.sync_undo()
 
                 self.background_job = BackgroundEdit(self, changes["color"], edits, revision, completed)
-                self.update_send()
                 self.background_job.start()
                 return
             if "beauty" not in changes:
-                present(action, message, changes, content)
+                present(action, message, changes)
                 return
 
             def after_detection(count, detection_error):
@@ -677,11 +801,9 @@ class AssistantPanel(QWidget):
                 elif detection_error:
                     fail(tr("人脸检测失败：{reason}", reason=detection_error))
                 elif count == 0:
-                    notice = tr("未检测到人脸")
-                    present("chat", notice, {}, json.dumps({"action": "chat", "message": notice, "changes": {}},
-                                                           ensure_ascii=False))
+                    present("chat", tr("未检测到人脸"), {})
                 else:
-                    present(action, message, changes, content)
+                    present(action, message, changes)
 
             self.check_faces(edits, after_detection)
 
@@ -705,18 +827,18 @@ class AssistantPanel(QWidget):
             return
         editor.end_history_group()
         edits = editor.settings()
+        current = None
         if card.mask_index is None:
-            current = edits.tone
-            changes = card.changes.copy()
-            beauty = changes.pop("beauty", edits.beauty)
-            target = replace(edits, tone=replace(current, **changes), beauty=beauty)
+            tone = {key: value for key, value in card.changes.items() if key not in NONNEGATIVE_FIELDS}
+            detail = {key: value for key, value in card.changes.items() if key in NONNEGATIVE_FIELDS}
+            target = replace(edits, tone=replace(edits.tone, **tone), **detail)
         else:
             index = card.mask_index
             masks = list(edits.local_masks)
             current = masks[index]
             masks[index] = replace(current, **card.changes)
             target = replace(edits, local_masks=tuple(masks))
-        card.set_before(current, edits.beauty)
+        card.set_before(edits, current)
         if self.undo_card:
             self.undo_card.button.setEnabled(False)
             self.undo_card.refresh()

@@ -2,6 +2,7 @@ from dataclasses import replace
 
 from PySide6.QtCore import QObject, QTimer, Slot
 
+from cutout.matte import CutoutSettings
 from cutout.panel import BACKGROUND_PRESETS
 from .i18n import tr
 from .worker import RenderTask
@@ -16,8 +17,11 @@ class BackgroundEdit(QObject):
         self.editor = panel.editor
         self.before = before
         self.scope_revision = revision
-        self.color = None if color == "transparent" else tuple(bytes.fromhex(color[1:]))
-        self.caption = next((name for name, rgb in BACKGROUND_PRESETS if rgb == self.color), color.upper())
+        self.restore_original = color == "original"
+        self.color = tuple(bytes.fromhex(color[1:])) if color.startswith("#") else None
+        self.caption = ("原背景" if self.restore_original else
+                        next((name for name, rgb in BACKGROUND_PRESETS if rgb == self.color), color))
+        self.target = before
         self.done = done
         self.hidden_strokes = self.editor.repair_effects_hidden
 
@@ -39,15 +43,15 @@ class BackgroundEdit(QObject):
             return
         if self.editor.cutout_task is not None:
             self.finish(tr("已有抠图任务正在处理，请完成后重试。"))
-        elif self.before.cutout.matte_png or self.editor.source_has_alpha:
+        elif self.restore_original or self.before.cutout.matte_png or self.editor.source_has_alpha:
             self.prepare_preview(self.before.cutout.matte_png, "")
         else:
             self.editor.start_cutout(self.color, on_result=self.prepare_preview)
             self.show_stage()
 
     def show_stage(self):
-        if self.current():
-            self.panel.conversation.set_wait_stage(self.editor.cutout.activity_text)
+        if self.current() and self.editor.cutout.stage is not None:
+            self.panel.conversation.set_wait_stage("正在{stage}…", stage=self.editor.cutout.stage.value)
 
     def prepare_preview(self, matte, error):
         if not self.valid():
@@ -55,8 +59,15 @@ class BackgroundEdit(QObject):
         if error:
             self.finish(tr(error))
             return
-        self.target = replace(self.before, cutout=replace(self.before.cutout, matte_png=matte, color=self.color))
-        self.panel.conversation.set_wait_stage(tr("正在生成换底预览…"))
+        cutout = CutoutSettings() if self.restore_original else replace(self.before.cutout, matte_png=matte, color=self.color)
+        self.target = replace(self.before, cutout=cutout)
+        if self.target == self.before:
+            self.finish("")
+            return
+        self.panel.conversation.set_wait_stage("正在生成换底预览…")
+        self.render_preview()
+
+    def render_preview(self):
         preview = replace(self.target, repair_strokes=()) if self.hidden_strokes else self.target
         self.render = RenderTask(0, self.editor.original, preview, face_analysis=self.editor.face_analysis,
                                  split_comparison=self.editor.split_compare.isChecked())
@@ -79,6 +90,9 @@ class BackgroundEdit(QObject):
         if editor.cutout_task is not None:
             self.finish(tr("已有抠图任务正在处理，请完成后重试。"))
             return
+        if editor.split_compare.isChecked() and output[2] is None:
+            self.render_preview()
+            return
         if editor.preview_task is not None or editor.compare.comparing:
             QTimer.singleShot(40, self, lambda: self.commit(output, faces))
             return
@@ -87,6 +101,10 @@ class BackgroundEdit(QObject):
 
     def finish(self, error):
         self.panel.background_job = None
-        self.panel.update_send()
         self.done(self, error)
+        self.deleteLater()
+
+    def cancel(self):
+        self.editor.cancel_cutout(self.prepare_preview)
+        self.panel.background_job = None
         self.deleteLater()

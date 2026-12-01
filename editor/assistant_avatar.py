@@ -104,7 +104,9 @@ class AvatarButton(KeyboardFocusButton):
             return super().paintEvent(event)
         option = QStyleOptionButton()
         self.initStyleOption(option)
-        text = self.text().replace("&&", "&")
+        text_area = self.rect().adjusted(53, 0, -3, 0)
+        text = self.fontMetrics().elidedText(self.text().replace("&&", "&"), Qt.TextElideMode.ElideRight,
+                                             max(0, text_area.width()))
         option.text, option.icon = "", QIcon()
         p = QStylePainter(self)
         p.drawControl(QStyle.ControlElement.CE_PushButton, option)
@@ -140,5 +142,5 @@ class AvatarButton(KeyboardFocusButton):
             p.drawLine(QPointF(-.7, 5.3), QPointF(.7, 5.3))
             p.restore()
         p.setPen(option.palette.buttonText().color())
-        p.drawText(self.rect().adjusted(53, 0, -3, 0), Qt.AlignLeft | Qt.AlignVCenter, text)
+        p.drawText(text_area, Qt.AlignLeft | Qt.AlignVCenter, text)
         p.end()

@@ -6,11 +6,11 @@ from functools import lru_cache
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QImageReader, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
-    QPushButton, QToolButton, QVBoxLayout,
+    QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QVBoxLayout,
 )
 
 from .i18n import tr
+from .widgets import KeyboardFocusButton, KeyboardFocusToolButton, save_cancel_buttons
 
 
 PRESETS = {
@@ -148,7 +148,7 @@ class IdentityDialog(QDialog):
         row = QHBoxLayout()
         self.choices = {}
         for key, (name, _, _) in PRESETS.items():
-            b = QToolButton()
+            b = KeyboardFocusToolButton()
             b.setObjectName("avatarChoice")
             b.setIcon(avatar_icon(key))
             b.setIconSize(QSize(40, 40))
@@ -161,7 +161,8 @@ class IdentityDialog(QDialog):
             row.addWidget(b)
         row.addStretch()
         layout.addLayout(row)
-        upload = QPushButton(tr("从图片选择…"))
+        upload = KeyboardFocusButton(tr("从图片选择…"))
+        upload.setAutoDefault(False)
         upload.clicked.connect(self.choose_photo)
         layout.addWidget(upload, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(QLabel(tr("名字")))
@@ -172,13 +173,12 @@ class IdentityDialog(QDialog):
         layout.addWidget(self.name)
         names = QHBoxLayout()
         for name, _, _ in PRESETS.values():
-            b = QPushButton(tr(name))
+            b = KeyboardFocusButton(tr(name))
+            b.setAutoDefault(False)
             b.clicked.connect(lambda _, button=b: self.name.setText(button.text()))
             names.addWidget(b)
         layout.addLayout(names)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
+        buttons, _ = save_cancel_buttons(self)
         layout.addWidget(buttons)
         self.refresh()
 

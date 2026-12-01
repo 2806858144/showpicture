@@ -289,7 +289,7 @@ class TonePanel(QWidget):
     LIGHT, COLOR, ADVANCED = range(3)
     SECTION_IDS = ("light", "color", "advanced")
     LIGHT_FIELDS = tuple(key for key, _ in LIGHT_CONTROLS)
-    COLOR_FIELDS = ("temperature", "tint", "saturation")
+    COLOR_FIELDS = ("temperature", "tint", "saturation", "vibrance")
     SECTION_FIELDS = (LIGHT_FIELDS, (*COLOR_FIELDS, "hsl"), ("equalize", "curve", "channel_curves"))
 
     def __init__(self, preferences: QSettings):
@@ -313,6 +313,7 @@ class TonePanel(QWidget):
         self.add_control(color, "temperature", "色温", gradient=("#6197e8", "#e5b34b"), action=self.picker)
         self.add_control(color, "tint", "色调", gradient=("#55ad77", "#d675b1"))
         self.add_control(color, "saturation", "全局饱和度")
+        self.add_control(color, "vibrance", "自然饱和度")
         self.equalize = CheckBox("亮度直方图均衡化")
         self.equalize.toggled.connect(self.changed)
         equalize_reset = ResetButton("亮度直方图均衡化")

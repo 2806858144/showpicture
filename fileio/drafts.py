@@ -19,7 +19,7 @@ from .images import save_encoded
 
 DRAFT_SUFFIX = ".showpicture"
 DRAFT_FILTER = f"ShowPicture 草稿 (*{DRAFT_SUFFIX})"
-DRAFT_VERSION = 8
+DRAFT_VERSION = 9
 
 
 def save_draft(path: Path, source: Path, edits: EditSettings) -> None:
@@ -79,6 +79,8 @@ def load_draft(path: Path) -> tuple[Path, EditSettings]:
                         mask.setdefault("visible", True)
                         for field in ("contrast", "highlights", "shadows"):
                             mask.setdefault(field, 0)
+            if data["version"] <= 8 and isinstance(tone := saved_edits.get("tone"), dict):
+                tone.setdefault("vibrance", 0)
         edits = _decode(saved_edits, EditSettings)
         _validate_edits(edits)
     except (KeyError, ValueError) as error:
@@ -130,6 +132,8 @@ def _validate_edits(edits: EditSettings) -> None:
         raise ValueError
     if edits.cutout.matte_png:
         decode_matte(edits.cutout.matte_png)
+    if not -100 <= edits.tone.vibrance <= 100:
+        raise ValueError
     if len(edits.tone.channel_curves) != 3 or len(edits.tone.hsl) != len(HUE_BANDS):
         raise ValueError
     for curve in (edits.tone.curve, *edits.tone.channel_curves):
