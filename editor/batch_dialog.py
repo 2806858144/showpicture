@@ -3,7 +3,7 @@ from dataclasses import replace
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QAbstractItemView, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QProgressBar, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -12,6 +12,7 @@ from .i18n import tr
 from .batch_export import BatchEntry, BatchExportTask, BatchOptions
 from .parameter_groups import ParameterGroups, apply_parameters, group_names
 from .pipeline import EditSettings
+from .squish_switch import SquishSwitch
 from .widgets import DropdownBox, StepSpinBox
 
 
@@ -68,11 +69,13 @@ class BatchExportDialog(QDialog):
         if current is not None:
             self.parameter_source.addItem(tr("当前图片的参数"), "current")
         self.parameter_source.addItem(tr("无固定参数"), "none")
-        self.groups = ParameterGroups()
+        colors = getattr(parent, "colors", None)
+        self.groups = ParameterGroups(colors=colors) if queue is None else None
         self.copied_groups = QLabel(group_names(copied))
         self.copied_groups.setObjectName("fileInfo")
         self.form.addRow(tr("固定参数"), self.parameter_source)
-        self.form.addRow(tr("工具组"), self.groups)
+        if self.groups is not None:
+            self.form.addRow(tr("工具组"), self.groups)
         self.form.addRow(tr("工具组"), self.copied_groups)
         self.style = DropdownBox()
         self.style.setAccessibleName(tr("随图匹配的调色风格"))
@@ -80,7 +83,7 @@ class BatchExportDialog(QDialog):
         self.style.addItems([name for name, _ in styles])
         self.style.setToolTip(tr("选择风格后，每张图会单独匹配全局调色。"))
         self.form.addRow(tr("调色风格"), self.style)
-        self.copy_tone = QCheckBox(tr("将当前全局调色参数应用到队列中的每张图片"))
+        self.copy_tone = SquishSwitch("将当前全局调色参数应用到队列中的每张图片", colors=colors)
         self.form.addRow(self.copy_tone)
         self.form.setRowVisible(self.copy_tone, queue is not None and current is not None)
         self.copy_tone.setChecked(current is not None and initial.get("copy_current_tone", False))
@@ -166,7 +169,7 @@ class BatchExportDialog(QDialog):
 
     def update_groups(self):
         if self.queue is not None:
-            for field in (self.parameter_source, self.groups, self.copied_groups, self.style):
+            for field in (self.parameter_source, self.copied_groups, self.style):
                 self.form.setRowVisible(field, False)
             return
         source = self.parameter_source.currentData()

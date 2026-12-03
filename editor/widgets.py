@@ -1,13 +1,13 @@
 from functools import lru_cache
 
-from PySide6.QtCore import Property, QEasingCurve, QEvent, QPointF, QPropertyAnimation, QRectF, QSignalBlocker, QTimer, Qt
+from PySide6.QtCore import QEasingCurve, QEvent, QPointF, QPropertyAnimation, QRectF, QSignalBlocker, QTimer, Qt
 from PySide6.QtGui import QBrush, QColor, QCursor, QImage, QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QPolygonF
 from PySide6.QtWidgets import (
-    QAbstractScrollArea, QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDialogButtonBox,
+    QAbstractScrollArea, QAbstractSpinBox, QApplication, QComboBox, QDialogButtonBox,
     QDoubleSpinBox, QGraphicsOpacityEffect,
     QHBoxLayout, QLabel, QPushButton, QScrollArea, QScrollBar, QSizePolicy, QSlider, QSpinBox,
-    QStyle, QStyledItemDelegate, QStyleOptionButton, QStyleOptionComboBox, QStyleOptionSlider,
-    QStyleOptionSpinBox, QStyleOptionToolButton, QStyleOptionViewItem, QStylePainter, QTabBar, QToolButton,
+    QStyle, QStyleOptionButton, QStyleOptionComboBox, QStyleOptionSlider,
+    QStyleOptionSpinBox, QStyleOptionToolButton, QStylePainter, QTabBar, QToolButton,
     QVBoxLayout, QWidget,
 )
 
@@ -15,6 +15,7 @@ from .dropdown_motion import NativeDropdownMotion, without_native_effect
 from .i18n import describe, tr
 from .liquid_glass import GlassPane, MENU_GLASS, glass_enabled
 from .shortcut_bindings import shortcut_matches
+from .squish_switch import SwitchView
 from .theme import DARK
 
 
@@ -95,51 +96,6 @@ def save_cancel_buttons(dialog):
     buttons.accepted.connect(dialog.accept)
     buttons.rejected.connect(dialog.reject)
     return buttons, save
-
-
-class CheckBox(QCheckBox):
-    def __init__(self, text):
-        super().__init__(text)
-        self._check_ink = QColor(DARK["accent_text"])
-
-    def initStyleOption(self, option):
-        super().initStyleOption(option)
-        if not option.state & QStyle.StateFlag.State_KeyboardFocusChange:
-            option.state &= ~QStyle.StateFlag.State_HasFocus
-
-    @Property(QColor)
-    def checkInk(self):
-        return self._check_ink
-
-    @checkInk.setter
-    def checkInk(self, color):
-        self._check_ink = color
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        if self.checkState() == Qt.CheckState.Checked:
-            option = QStyleOptionButton()
-            self.initStyleOption(option)
-            indicator = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, option, self)
-            painter = QPainter(self)
-            paint_check_mark(painter, indicator, self._check_ink)
-
-
-class CheckableItemDelegate(QStyledItemDelegate):
-    def __init__(self, view):
-        super().__init__(view)
-        self.check_ink = QColor(DARK["accent_text"])
-
-    def paint(self, painter, option, index):
-        super().paint(painter, option, index)
-        item = QStyleOptionViewItem(option)
-        self.initStyleOption(item, index)
-        if item.checkState == Qt.CheckState.Checked:
-            view = self.parent()
-            indicator = view.style().subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator, item, view)
-            painter.save()
-            paint_check_mark(painter, indicator, self.check_ink)
-            painter.restore()
 
 
 class PanelTabBar(QTabBar):
@@ -823,6 +779,8 @@ class DragScrollArea(QScrollArea):
         panel_widgets = (widget for widget in content.findChildren(QWidget) if content.isAncestorOf(widget))
         for widget in (self.viewport(), content, *panel_widgets):
             parent = widget.parentWidget()
+            if isinstance(widget, SwitchView) or isinstance(parent, SwitchView):
+                continue
             if parent is not self and isinstance(parent, QAbstractScrollArea) and widget is parent.viewport():
                 continue
             if type(widget) is QWidget or isinstance(widget, (QLabel, SliderRow)):

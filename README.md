@@ -65,6 +65,13 @@ python -m venv .venv
 
 `editor/window.py` 负责界面和工作区协调。撤销重做、调色风格存储、草稿会话和导出流程分别由 `editor/edit_history.py`、`editor/tone_style_store.py`、`editor/draft_session.py` 和 `editor/export_workflow.py` 处理。
 
+编辑器的 React 开关位于 `assets/squish-switch/`。桌面应用加载随项目提供的本地构建产物。修改 JSX 或 CSS 后，在项目根目录重新构建。
+
+```powershell
+npm.cmd --prefix assets/squish-switch ci
+npm.cmd --prefix assets/squish-switch run build
+```
+
 轻量回归测试覆盖旧版草稿、构图坐标映射、批量导出文件名和调色 LUT，使用程序生成的样本。在项目根目录运行以下 PowerShell 命令。
 
 ```powershell

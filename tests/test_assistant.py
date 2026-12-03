@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QPoint, QPointF, QSettings, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QSettings, Qt
 from PySide6.QtGui import QColor, QMouseEvent, QTextCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -183,7 +183,10 @@ def test_assistant_protocol_over_http(editor, legacy):
 
 @pytest.fixture(scope="module")
 def app():
-    return QApplication.instance() or QApplication(["pytest", "-platform", "offscreen"])
+    with pytest.MonkeyPatch.context() as patch:
+        # Use Chromium's software compositor for the offscreen Qt test windows.
+        patch.setenv("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu", prepend=" ")
+        yield QApplication.instance() or QApplication(["pytest", "-platform", "offscreen"])
 
 
 @pytest.fixture
@@ -199,6 +202,8 @@ def editor(app, tmp_path, monkeypatch):
     panel.address, panel.model, panel.key_loaded = "https://example.test/v1/chat/completions", "test", True
     yield editor
     editor.close()
+    editor.deleteLater()
+    app.sendPostedEvents(editor, QEvent.Type.DeferredDelete)
     app.processEvents()
 
 
@@ -1243,7 +1248,7 @@ def test_image_setup_on_demand_and_reference_decline(editor, request_plan, monke
     request_plan("重绘当前图片").finish(plan("generate_image", {"prompt": "lighthouse", "use_current_image": True}), "")
     assert len(questions) == 1 and not panel.busy
 
-def test_config_pointer_focus_does_not_latch_section_or_checkbox_fill(editor):
+def test_config_pointer_focus_does_not_latch_section_or_switch_fill(editor):
     from PySide6.QtWidgets import QPushButton
 
     dialog = AssistantConfig(editor.assistant)
@@ -1263,13 +1268,40 @@ def test_config_pointer_focus_does_not_latch_section_or_checkbox_fill(editor):
             QTest.mouseClick(section, Qt.MouseButton.LeftButton)
             assert section.isChecked() and background(section) == normal
         check = dialog.auto_preview
+
+        def read_switch(expression):
+            values = []
+            check.page().runJavaScript(expression, values.append)
+            for _ in range(100):
+                if values:
+                    return values[0]
+                QTest.qWait(10)
+            pytest.fail("React switch did not respond to the browser check")
+
+        button = "document.querySelector('button[role=switch]')"
+        for _ in range(100):
+            if read_switch(f"Boolean({button})"):
+                break
+            QTest.qWait(10)
+        else:
+            pytest.fail("React switch did not mount")
         normal = background(check)
         for checked in (True, False):
-            QTest.mouseClick(check, Qt.MouseButton.LeftButton, pos=QPoint(7, check.height() // 2))
+            QTest.mouseClick(check.focusProxy(), Qt.MouseButton.LeftButton, pos=QPoint(16, check.height() // 2))
+            for _ in range(100):
+                if check.isChecked() == checked:
+                    break
+                QTest.qWait(10)
             assert check.isChecked() == checked and background(check) == normal
+            assert not read_switch(f"{button}.matches(':focus-visible')")
         dialog.preference.setFocus()
         QTest.keyClick(dialog.preference, Qt.Key_Tab)
-        assert check.hasFocus() and background(check) != normal
+        for _ in range(100):
+            if read_switch(f"{button}.matches(':focus-visible')"):
+                break
+            QTest.qWait(10)
+        else:
+            pytest.fail("Tab did not give the React switch a visible focus ring")
     finally:
         dialog.reject()
 

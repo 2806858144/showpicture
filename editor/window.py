@@ -48,6 +48,7 @@ from .preview_cache import PreviewCache
 from .settings_page import SettingsPage
 from .shortcut_bindings import ShortcutBindings, TEXT_NUDGES
 from .shortcut_page import ShortcutPage
+from .squish_switch import SquishSwitch, SwitchView
 from .theme import (
     COLOR_STYLES, DEFAULT_ACCENT, DEFAULT_COLOR_STYLE, STYLESHEET, THEME_MODES,
     apply_window_caption, normalize_accent, theme_colors,
@@ -59,7 +60,7 @@ from .tool_navigation import (
 )
 from .tone_style_store import ToneStyleStore
 from .widgets import (
-    CheckBox, CompareButton, DefaultSlider, DragScrollArea, ElidedLabel, GeometryButton,
+    CompareButton, DefaultSlider, DragScrollArea, ElidedLabel, GeometryButton,
     NativeDropdownBox, OpenImageButton, SliderRow, panel_heading,
 )
 from .worker import ColorAnalysisTask, CutoutTask, RenderTask, brightness_histogram
@@ -443,7 +444,7 @@ class EditorWindow(QMainWindow):
         self.rotation_adjust.slider.setToolTip("顺时针为正，可用来拉直画面")
         self.rotation_adjust.slider.valueChanged.connect(self.schedule_preview)
         layout.addWidget(self.rotation_adjust)
-        self.crop_rotation_corners = CheckBox("裁去旋转空角")
+        self.crop_rotation_corners = SquishSwitch("裁去旋转空角")
         self.crop_rotation_corners.setToolTip("居中裁剪旋转后的画面，保留当前宽高比并去掉空角")
         self.crop_rotation_corners.toggled.connect(self.schedule_preview)
         layout.addWidget(self.crop_rotation_corners)
@@ -457,7 +458,7 @@ class EditorWindow(QMainWindow):
             row.slider.valueChanged.connect(self.schedule_preview)
 
         layout.addSpacing(10)
-        self.grid = CheckBox("显示构图参考线")
+        self.grid = SquishSwitch("显示构图参考线")
         self.grid.toggled.connect(self.update_grid)
         layout.addWidget(self.grid)
         layout.addStretch()
@@ -785,6 +786,8 @@ class EditorWindow(QMainWindow):
         for button in (self.open_button, self.compare, self.split_compare, self.picker, *self.geometry_buttons):
             button.colors = self.colors
             button.update()
+        for switch in self.findChildren(SwitchView):
+            switch.set_colors(self.colors)
         self.crop_button.setIcon(tool_icon(0, self.colors["text"], self.crop_button.devicePixelRatioF()))
         self.text.set_theme(self.colors, light=name == "light")
         self.cutout.set_theme(self.colors)
@@ -965,7 +968,10 @@ class EditorWindow(QMainWindow):
                     and self.workspace.currentWidget() is self.body
                     and QApplication.activePopupWidget() is None and self.keymap.matches("compare", event)):
                 focus = QApplication.focusWidget()
-                if (focus not in (self.text.layer_list, self.local_tone.layer_list)
+                switch_has_focus = isinstance(focus, SwitchView) or (
+                    focus is not None and isinstance(focus.parentWidget(), SwitchView)
+                )
+                if (not switch_has_focus and focus not in (self.text.layer_list, self.local_tone.layer_list)
                         and not isinstance(focus, (QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox, QComboBox))
                         and (not isinstance(focus, QAbstractButton) or focus is self.compare)):
                     self.compare_key_held = event.key()
@@ -1728,7 +1734,7 @@ class EditorWindow(QMainWindow):
             return
         dialog = QDialog(self)
         dialog.setWindowTitle(tr("复制编辑参数"))
-        groups = ParameterGroups()
+        groups = ParameterGroups(colors=self.colors)
         buttons = QDialogButtonBox()
         copy = buttons.addButton(tr("复制"), QDialogButtonBox.ButtonRole.AcceptRole)
         buttons.addButton(tr("取消"), QDialogButtonBox.ButtonRole.RejectRole)

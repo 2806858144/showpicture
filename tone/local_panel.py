@@ -3,13 +3,15 @@ from dataclasses import replace
 from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QListWidgetItem, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from editor.animated_menu import AnimatedDropdownButton
 from editor.i18n import tr
+from editor.layer_switches import LayerSwitchList
 from editor.theme import DARK
-from editor.widgets import CheckableItemDelegate, CheckBox, SliderRow, panel_heading
+from editor.squish_switch import SquishSwitch
+from editor.widgets import SliderRow, panel_heading
 from .local import MASK_NAMES, MASK_PRESETS, LocalMask
 
 
@@ -168,10 +170,9 @@ class LocalTonePanel(QWidget):
 
     def build_layers(self, layout):
         layers = self.add_card(layout, "蒙版层")
-        self.layer_list = QListWidget()
+        self.layer_list = LayerSwitchList()
         self.layer_list.setObjectName("localMaskList")
-        self.layer_list.setAccessibleName("蒙版层（勾选以显示）")
-        self.layer_list.setItemDelegate(CheckableItemDelegate(self.layer_list))
+        self.layer_list.setAccessibleName("蒙版层（显隐开关）")
         self.layer_list.setIconSize(QSize(18, 18))
         self.layer_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.layer_list.setTextElideMode(Qt.TextElideMode.ElideRight)
@@ -207,15 +208,15 @@ class LocalTonePanel(QWidget):
 
     def build_controls(self, layout):
         geometry = self.add_card(layout, "蒙版范围")
-        options = QHBoxLayout()
-        self.coverage = CheckBox("显示覆盖范围")
-        self.inverted = CheckBox("反选")
+        options = QVBoxLayout()
+        options.setSpacing(0)
+        self.coverage = SquishSwitch("显示覆盖范围")
+        self.inverted = SquishSwitch("反选")
         self.inverted.setToolTip("反转蒙版内外的调色范围")
         self.inverted.toggled.connect(lambda checked: self.change_value("inverted", checked))
         self.coverage.toggled.connect(lambda _: self.view_changed.emit())
         options.addWidget(self.coverage)
         options.addWidget(self.inverted)
-        options.addStretch()
         geometry.addLayout(options)
         self.sliders = {}
         self.add_slider(geometry, "feather", SliderRow("羽化", 0, 100, 60, suffix="%"))
@@ -288,7 +289,6 @@ class LocalTonePanel(QWidget):
 
     def set_theme(self, colors):
         self.icons = {kind: mask_layer_icon(kind, colors["text"], self.devicePixelRatioF()) for kind in MASK_NAMES}
-        self.layer_list.itemDelegate().check_ink = QColor(colors["accent_text"])
         for button in self.creation_buttons.values():
             button.diagram.colors = colors
             button.diagram.update()
@@ -304,7 +304,7 @@ class LocalTonePanel(QWidget):
         if mask is None:
             return
         if not mask.visible:
-            hint = "蒙版已隐藏，勾选后可在画布上调整。"
+            hint = "蒙版已隐藏，打开显隐开关后可在画布上调整。"
         elif mask.kind == "radial":
             hint = "拖动中心移动蒙版，拖动边缘调整大小。"
         elif mask.kind == "sky":

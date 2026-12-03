@@ -8,7 +8,8 @@ from PySide6.QtWidgets import (
 
 from editor.i18n import describe, tr
 from editor.theme import DARK
-from editor.widgets import CheckBox, DropdownBox, ResetButton, SliderRow, draw_chevron, draw_color_picker, panel_heading
+from editor.squish_switch import SquishSwitch
+from editor.widgets import DropdownBox, ResetButton, SliderRow, draw_chevron, draw_color_picker, panel_heading
 from .adjustments import CURVE_X, NEUTRAL_HSL, ToneSettings
 
 
@@ -314,14 +315,13 @@ class TonePanel(QWidget):
         self.add_control(color, "tint", "色调", gradient=("#55ad77", "#d675b1"))
         self.add_control(color, "saturation", "全局饱和度")
         self.add_control(color, "vibrance", "自然饱和度")
-        self.equalize = CheckBox("亮度直方图均衡化")
+        self.equalize = SquishSwitch("亮度直方图均衡化")
         self.equalize.toggled.connect(self.changed)
         equalize_reset = ResetButton("亮度直方图均衡化")
         equalize_reset.clicked.connect(lambda: self.equalize.setChecked(False))
         self.equalize.toggled.connect(equalize_reset.setVisible)
         equalize_row = QHBoxLayout()
         equalize_row.addWidget(self.equalize)
-        equalize_row.addStretch()
         equalize_row.addWidget(equalize_reset)
         advanced.addLayout(equalize_row)
 

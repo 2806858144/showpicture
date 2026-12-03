@@ -4,14 +4,15 @@ from math import ceil
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFontDatabase, QIcon, QPainter, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QAbstractSpinBox, QButtonGroup, QColorDialog, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit,
+    QAbstractSpinBox, QButtonGroup, QColorDialog, QGridLayout, QHBoxLayout, QLabel, QListWidgetItem, QPlainTextEdit,
     QPushButton, QSizePolicy, QSpinBox, QStackedWidget, QStyledItemDelegate,
     QVBoxLayout, QWidget,
 )
 
 from editor.i18n import describe, tr
+from editor.layer_switches import LayerSwitchList
 from editor.theme import DARK
-from editor.widgets import CheckableItemDelegate, DropdownBox, PanelTabBar, panel_heading
+from editor.widgets import DropdownBox, PanelTabBar, panel_heading
 from .annotations import TEXT_MAX_SIZE, TextSettings, TextStyle, annotation_layout, paint_annotation
 
 
@@ -258,10 +259,9 @@ class OverlayPanel(QWidget):
         layers = self.card(layout, "文字层")
         self.layers_card = layers.parentWidget()
         self.layers_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self.layer_list = QListWidget()
+        self.layer_list = LayerSwitchList()
         self.layer_list.setObjectName("textLayerList")
-        self.layer_list.setItemDelegate(CheckableItemDelegate(self.layer_list))
-        self.layer_list.setAccessibleName("文字层（勾选以显示）")
+        self.layer_list.setAccessibleName("文字层（显隐开关）")
         self.layer_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.layer_list.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.layer_list.currentRowChanged.connect(self.request_layer)
@@ -535,7 +535,6 @@ class OverlayPanel(QWidget):
     def set_theme(self, colors, *, light: bool) -> None:
         self.font_choice.itemDelegate().colors = colors
         self.font_choice.view().viewport().update()
-        self.layer_list.itemDelegate().check_ink = QColor(colors["accent_text"])
         for mode, button in self.alignment_buttons.items():
             button.setIcon(alignment_icon(mode, colors["text"]))
         for button, settings in self.template_tiles:

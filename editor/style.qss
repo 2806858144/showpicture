@@ -551,22 +551,11 @@ QPushButton:pressed {
     background: $accent;
     border-radius: 2px;
 }
-CheckBox {
-    qproperty-checkInk: $accent_text;
-}
-QCheckBox:focus {
-    background: $hover;
-    border-radius: 4px;
-}
-QCheckBox::indicator, QListWidget#textLayerList::indicator, QListWidget#localMaskList::indicator {
-    width: 14px;
-    height: 14px;
+QListWidget#textLayerList::indicator, QListWidget#localMaskList::indicator {
+    width: 47px;
+    height: 24px;
     border: none;
-    border-radius: 4px;
-    background: $track;
-}
-QCheckBox::indicator:checked, QListWidget#textLayerList::indicator:checked, QListWidget#localMaskList::indicator:checked {
-    background: $accent;
+    background: transparent;
 }
 QMenu, QComboBox QAbstractItemView {
     background: $toolbar;

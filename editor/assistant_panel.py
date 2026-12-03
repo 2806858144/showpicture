@@ -45,7 +45,8 @@ from .assistant_identity import Identity, IdentityDialog, avatar_icon
 from .assistant_conversation import AdjustmentCard, Conversation, GeneratedImageCard, PreviewChoiceCard, show_user_text_menu
 from .pipeline import ColorAnalysis, output_size, project_subject_mask
 from .tool_navigation import tool_icon
-from .widgets import CheckBox, DisclosureButton, DropdownBox, KeyboardFocusButton, KeyboardFocusToolButton, save_cancel_buttons
+from .squish_switch import SquishSwitch
+from .widgets import DisclosureButton, DropdownBox, KeyboardFocusButton, KeyboardFocusToolButton, save_cancel_buttons
 
 
 def credential(address, new_value=None):
@@ -179,12 +180,12 @@ class AssistantConfig(QDialog):
         self.preference.setPlaceholderText(tr("例如：保留肤质，避免过度锐化"))
         privacy.addWidget(preference_label)
         privacy.addWidget(self.preference)
-        self.auto_preview = CheckBox(tr("允许此模型在未附图时按需读取整图或局部预览"))
+        self.auto_preview = SquishSwitch("允许此模型在未附图时按需读取整图或局部预览", colors=panel.editor.colors, wrap_label=True)
         self.address.textChanged.connect(self.refresh_visual_access)
         self.model.textChanged.connect(self.refresh_visual_access)
         self.refresh_visual_access()
         privacy.addWidget(self.auto_preview)
-        self.draft_notes = CheckBox(tr("随草稿保存并恢复最近的修图请求摘要"))
+        self.draft_notes = SquishSwitch("随草稿保存并恢复最近的修图请求摘要", colors=panel.editor.colors, wrap_label=True)
         self.draft_notes.setChecked(panel.keep_draft_notes)
         privacy.addWidget(self.draft_notes)
         privacy.addSpacing(4)

@@ -1,0 +1,55 @@
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  font: 13px "Microsoft YaHei UI", "Segoe UI", sans-serif;
+}
+
+.switch-row {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding-inline: 4px;
+}
+
+.squish-switch-root {
+  gap: 9px;
+}
+
+.squish-switch:focus-visible {
+  outline: 1px solid var(--focus-color);
+  outline-offset: 2px;
+  border-radius: var(--ss-r);
+}
+
+.squish-switch:disabled + .squish-switch__label {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.switch-row-layer {
+  position: absolute;
+}
+
+.switch-row .squish-switch-root {
+  min-width: 0;
+}
+
+.switch-row .squish-switch {
+  flex: none;
+}
+
+.squish-switch__label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.switch-row-wrap .squish-switch__label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

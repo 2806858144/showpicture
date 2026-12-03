@@ -4,7 +4,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QGridLayout, QWidget
 
 from .i18n import tr
-from .widgets import CheckBox
+from .squish_switch import SquishSwitch
 
 
 BACKGROUND_COLOR = "cutout.color"
@@ -34,17 +34,17 @@ def apply_parameters(edits, parameters):
 class ParameterGroups(QWidget):
     changed = Signal()
 
-    def __init__(self):
+    def __init__(self, *, colors=None):
         super().__init__()
         layout = QGridLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.groups = []
         for index, (label, fields) in enumerate(TOOL_GROUPS):
-            checkbox = CheckBox(tr(label))
-            checkbox.setChecked(label in ("调色", "滤镜"))
-            checkbox.toggled.connect(lambda _: self.changed.emit())
-            self.groups.append((checkbox, fields))
-            layout.addWidget(checkbox, index // 3, index % 3)
+            switch = SquishSwitch(label, colors=colors)
+            switch.setChecked(label in ("调色", "滤镜"))
+            switch.toggled.connect(lambda _: self.changed.emit())
+            self.groups.append((switch, fields))
+            layout.addWidget(switch, index // 2, index % 2)
 
     def has_selection(self):
         return any(box.isChecked() for box, _ in self.groups)
