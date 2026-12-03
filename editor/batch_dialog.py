@@ -1,8 +1,9 @@
 from pathlib import Path
+from dataclasses import replace
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QAbstractItemView, QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QProgressBar, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -15,7 +16,7 @@ from .widgets import DropdownBox, StepSpinBox
 
 
 class BatchExportDialog(QDialog):
-    def __init__(self, pool, current, copied, styles, source_path, parent=None, *, queue=None):
+    def __init__(self, pool, current, copied, styles, source_path, parent=None, *, queue=None, initial=None):
         super().__init__(parent)
         self.setWindowTitle(tr("批量导出") if queue is None else tr("导出队列"))
         self.resize(700, 640)
@@ -23,6 +24,7 @@ class BatchExportDialog(QDialog):
         self.current = current
         self.copied = copied
         self.queue = queue
+        initial = initial or {}
         self.exported = {}
         self.failed = set()
         self.styles = [None, *(style for _, style in styles)]
@@ -78,6 +80,10 @@ class BatchExportDialog(QDialog):
         self.style.addItems([name for name, _ in styles])
         self.style.setToolTip(tr("选择风格后，每张图会单独匹配全局调色。"))
         self.form.addRow(tr("调色风格"), self.style)
+        self.copy_tone = QCheckBox(tr("将当前全局调色参数应用到队列中的每张图片"))
+        self.form.addRow(self.copy_tone)
+        self.form.setRowVisible(self.copy_tone, queue is not None and current is not None)
+        self.copy_tone.setChecked(current is not None and initial.get("copy_current_tone", False))
         self.parameter_source.currentIndexChanged.connect(self.update_groups)
 
         self.folder = QLineEdit()
@@ -96,7 +102,7 @@ class BatchExportDialog(QDialog):
         self.long_edge.setRange(0, 12000)
         self.long_edge.setSpecialValueText(tr("保持原尺寸"))
         self.long_edge.setSuffix(tr(" 像素"))
-        self.long_edge.setValue(2048 if queue is None else 0)
+        self.long_edge.setValue(initial.get("long_edge", 2048 if queue is None else 0))
         self.form.addRow(tr("输出长边"), self.long_edge)
         self.format = DropdownBox()
         self.format.setAccessibleName(tr("文件格式"))
@@ -105,7 +111,8 @@ class BatchExportDialog(QDialog):
         self.quality = StepSpinBox()
         self.quality.setAccessibleName(tr("JPEG 质量"))
         self.quality.setRange(1, 100)
-        self.quality.setValue(95)
+        self.format.setCurrentIndex(1 if initial.get("format") == "jpeg" else 0)
+        self.quality.setValue(initial.get("quality", 95))
         self.form.addRow(tr("文件格式"), self.format)
         self.form.addRow(tr("JPEG 质量"), self.quality)
         self.format.currentIndexChanged.connect(self.update_format)
@@ -259,6 +266,8 @@ class BatchExportDialog(QDialog):
             style = self.styles[self.style.currentIndex()]
         else:
             entries = tuple(BatchEntry(path, self.queue[path]) for path in sources)
+            if self.copy_tone.isChecked():
+                entries = tuple(BatchEntry(e.source, replace(e.edits, tone=self.current.tone)) for e in entries)
             style = None
         self.successes = self.failures = 0
         self.active_rows = rows
@@ -289,7 +298,8 @@ class BatchExportDialog(QDialog):
             self.successes += 1
             if self.queue is not None:
                 path = self.source_for(item)
-                self.exported[path] = self.queue.pop(path)
+                self.exported[path] = self.task.entries[index].edits
+                self.queue.pop(path)
                 self.failed.discard(path)
             item.setText(1, tr("已导出 · {file}", file=destination.name))
             item.setToolTip(1, str(destination))

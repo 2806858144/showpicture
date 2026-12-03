@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 
 
-CROP_RATIOS = ((1, 1), (4, 3), (16, 9), (3, 2))
+CROP_RATIOS = ((1, 1), (4, 3), (16, 9), (3, 2), (7, 5))
 
 
 @dataclass(frozen=True)

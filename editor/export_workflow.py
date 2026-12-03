@@ -9,8 +9,8 @@ from .i18n import tr
 from .pipeline import EditSettings
 
 
-def choose_export(parent, original, edits, pool, source, face_analysis):
-    dialog = ExportDialog(original, edits, pool, parent, face_analysis=face_analysis)
+def choose_export(parent, original, edits, pool, source, face_analysis, *, initial=None):
+    dialog = ExportDialog(original, edits, pool, parent, face_analysis=face_analysis, initial=initial)
     accepted = dialog.exec() == QDialog.DialogCode.Accepted
     image_format, _, _ = dialog.options()
     data = dialog.data
@@ -60,8 +60,8 @@ class ExportQueue:
     def contains(self, source, edits) -> bool:
         return self.entries.get(self.source_key(source)) == edits
 
-    def show(self, parent, pool, source):
-        dialog = BatchExportDialog(pool, None, {}, (), source, parent, queue=self.entries)
+    def show(self, parent, pool, source, *, initial=None, current=None):
+        dialog = BatchExportDialog(pool, current, {}, (), source, parent, queue=self.entries, initial=initial)
         try:
             dialog.exec()
             return dialog.exported.get(self.source_key(source)), len(dialog.exported), len(dialog.failed)

@@ -48,7 +48,11 @@ def _detect_sample(detector, image: np.ndarray) -> np.ndarray:
         return np.empty((0, 15), dtype=np.float32)
     detector.setInputSize((width, height))
     _, faces = detector.detect(cv2.cvtColor(image, cv2.COLOR_RGB2BGR))
-    return faces if faces is not None else np.empty((0, 15), dtype=np.float32)
+    if faces is None:
+        return np.empty((0, 15), dtype=np.float32)
+    valid = (np.isfinite(faces).all(axis=1) & (faces[:, 2] > 0) & (faces[:, 3] > 0)
+             & (faces[:, 14] >= detector.getScoreThreshold()) & (faces[:, 14] <= 1))
+    return faces[valid]
 
 
 def _tile_starts(length: int) -> tuple[int, ...]:

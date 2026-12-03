@@ -130,11 +130,13 @@ class PreviewCanvas(ImageCanvas):
         self.sync_inline()
         self.update()
 
-    def set_local_mask(self, mask, coverage):
+    def set_local_mask(self, mask, coverage, *, subject_key=None, subject_projection=None):
         if mask is None:
             self.end_mask_drag()
         self.local_mask.mask = mask
         self.local_mask.coverage = coverage
+        self.local_mask.subject_key = subject_key
+        self.local_mask.subject_projection = subject_projection
         self.update()
 
     def local_mask_active(self):

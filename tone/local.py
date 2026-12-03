@@ -3,9 +3,10 @@ from dataclasses import dataclass
 import numpy as np
 
 from .adjustments import ToneSettings, apply_tone
+from cutout.matte import decode_matte
 
 
-MASK_NAMES = {"radial": "径向蒙版", "linear": "线性渐变"}
+MASK_NAMES = {"radial": "径向蒙版", "linear": "线性渐变", "subject": "主体轮廓蒙版", "sky": "天空蒙版"}
 MIN_MASK_EXTENT = 0.015
 LOCAL_TONE_FIELDS = ("exposure", "contrast", "highlights", "shadows", "temperature", "saturation")
 
@@ -25,6 +26,7 @@ class LocalMask:
     contrast: int = 0
     highlights: int = 0
     shadows: int = 0
+    subject_png: str = ""
 
     def is_valid(self) -> bool:
         if self.kind not in MASK_NAMES or not all(0 <= value <= 1 for value in self.center):
@@ -32,6 +34,10 @@ class LocalMask:
         if not 0 <= self.feather <= 100 or not all(
             -100 <= getattr(self, field) <= 100 for field in LOCAL_TONE_FIELDS
         ):
+            return False
+        if self.kind in ("subject", "sky"):
+            return bool(self.subject_png) and decode_matte(self.subject_png).size > 0
+        if self.subject_png:
             return False
         if self.kind == "radial":
             return all(MIN_MASK_EXTENT <= radius <= 1 for radius in self.extent)
@@ -68,7 +74,8 @@ def mask_weights(mask: LocalMask, width: int, height: int, aspect: float,
     return 1 - weight if mask.inverted else weight
 
 
-def apply_local_tone(image: np.ndarray, masks: tuple[LocalMask, ...], frame_size: tuple[int, int]) -> np.ndarray:
+def apply_local_tone(image: np.ndarray, masks: tuple[LocalMask, ...], frame_size: tuple[int, int],
+                     *, project_subject=None) -> np.ndarray:
     active = [mask for mask in masks if mask.visible and any(getattr(mask, field) for field in LOCAL_TONE_FIELDS)]
     if not active:
         return image
@@ -79,9 +86,14 @@ def apply_local_tone(image: np.ndarray, masks: tuple[LocalMask, ...], frame_size
     tile_height = max(1, min(128, 262144 // width))
     for mask in active:
         tone = ToneSettings(**{field: getattr(mask, field) for field in LOCAL_TONE_FIELDS})
+        subject = project_subject(mask, width, height) if mask.kind in ("subject", "sky") else None
         for top in range(0, height, tile_height):
             bottom = min(top + tile_height, height)
-            alpha = mask_weights(mask, width, height, aspect, top, bottom)[..., None]
+            if subject is None:
+                weights = mask_weights(mask, width, height, aspect, top, bottom)
+            else:
+                weights = subject[top:bottom].astype(np.float32) / 255
+            alpha = weights[..., None]
             if not alpha.any():
                 continue
             strip = result[top:bottom]

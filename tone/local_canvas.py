@@ -35,10 +35,11 @@ class LocalMaskOverlay:
         self.coverage = False
         self.drag = None
         self.coverage_key = None
+        self.subject_key = self.subject_projection = None
         self.coverage_image = QImage()
 
     def handle_at(self, position, area):
-        if self.mask is None or area.isEmpty() or not area.contains(position):
+        if self.mask is None or self.mask.kind in ("subject", "sky") or area.isEmpty() or not area.contains(position):
             return None
         handles = _handles(self.mask)
         closest = min(handles, key=lambda handle: (_screen_point(handles[handle], area) - position).manhattanLength())
@@ -84,6 +85,9 @@ class LocalMaskOverlay:
         if self.coverage:
             image = self.coverage_for(frame_size)
             painter.drawImage(area, image, QRectF(image.rect()))
+        if mask.kind in ("subject", "sky"):
+            painter.restore()
+            return
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         center = _screen_point(mask.center, area)
         dx, dy = mask.extent
@@ -120,12 +124,14 @@ class LocalMaskOverlay:
     def coverage_for(self, frame_size):
         mask = self.mask
         frame_width, frame_height = frame_size.width(), frame_size.height()
-        key = (mask.kind, mask.center, mask.extent, mask.feather, mask.inverted, frame_width, frame_height)
+        key = (mask.kind, mask.center, mask.extent, mask.feather, mask.inverted, frame_width, frame_height,
+               mask.subject_png, self.subject_key)
         if key != self.coverage_key:
             scale = min(1, 512 / max(frame_width, frame_height))
             width = max(1, round(frame_width * scale))
             height = max(1, round(frame_height * scale))
-            alpha = mask_weights(mask, width, height, frame_width / frame_height)
+            alpha = (self.subject_projection(width, height) / 255 if mask.kind in ("subject", "sky")
+                     else mask_weights(mask, width, height, frame_width / frame_height))
             rgba = np.empty((height, width, 4), dtype=np.uint8)
             rgba[..., :3] = (255, 70, 90)
             rgba[..., 3] = np.rint(alpha * 115).astype(np.uint8)

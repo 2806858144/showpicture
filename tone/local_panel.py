@@ -98,6 +98,9 @@ def mask_layer_icon(kind, color, ratio):
     if kind == "radial":
         painter.drawEllipse(QPointF(9, 9), 6.3, 6.3)
         painter.drawEllipse(QPointF(9, 9), 2.6, 2.6)
+    elif kind in ("subject", "sky"):
+        painter.drawEllipse(QPointF(9, 5), 2.7, 2.7)
+        painter.drawArc(QRectF(3, 9, 12, 12), 0, 180 * 16)
     else:
         for y, inset in ((4, 5), (9, 2), (14, 5)):
             painter.drawLine(inset, y, 18 - inset, y)
@@ -274,6 +277,7 @@ class LocalTonePanel(QWidget):
         self.update_help(mask)
         if mask is not None:
             self.coverage.setEnabled(mask.visible)
+            self.sliders["feather"].setEnabled(mask.kind not in ("subject", "sky"))
             with QSignalBlocker(self.inverted):
                 self.inverted.setChecked(mask.inverted)
             for field, row in self.sliders.items():
@@ -303,6 +307,10 @@ class LocalTonePanel(QWidget):
             hint = "蒙版已隐藏，勾选后可在画布上调整。"
         elif mask.kind == "radial":
             hint = "拖动中心移动蒙版，拖动边缘调整大小。"
+        elif mask.kind == "sky":
+            hint = "蒙版跟随原图天空区域，显示覆盖可检查范围。"
+        elif mask.kind == "subject":
+            hint = "蒙版跟随原图主体轮廓。反向可调整背景，显示覆盖可检查范围。"
         else:
             hint = "拖动中心移动渐变，两端调整方向和范围。\n实心端效果最强。"
         self.help.setText(tr(hint))

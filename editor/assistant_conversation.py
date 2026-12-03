@@ -3,12 +3,12 @@ from math import ceil, cos, floor, pi, radians, sin, tau
 from random import sample
 
 from PySide6.QtCore import (
-    QEasingCurve, QElapsedTimer, QEvent, QPoint, QPointF, QRect, QRectF, QSize, QTime, QTimer, Qt,
+    QIODevice, QSaveFile, QEasingCurve, QElapsedTimer, QEvent, QPoint, QPointF, QRect, QRectF, QSize, QTime, QTimer, Qt,
     QVariantAnimation, Signal,
 )
-from PySide6.QtGui import QColor, QPainter, QPen, QRadialGradient, QTextOption
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QRadialGradient, QTextOption
 from PySide6.QtWidgets import (
-    QFrame, QGraphicsEffect, QGridLayout, QHBoxLayout, QLabel, QScrollArea, QSizePolicy,
+    QFileDialog, QMessageBox, QFrame, QGraphicsEffect, QGridLayout, QHBoxLayout, QLabel, QScrollArea, QSizePolicy,
     QApplication, QStackedWidget, QStyle, QTextEdit, QVBoxLayout, QWidget,
 )
 from shiboken6 import isValid
@@ -18,7 +18,7 @@ from .assistant_client import FIELDS, LOCAL_FIELDS, NONNEGATIVE_FIELDS, slider_v
 from .i18n import tr
 from .theme import DARK, mix
 from .theme_transition import ease_out_curve, motion_enabled, spring_position
-from .widgets import KeyboardFocusButton, KeyboardFocusToolButton, paint_check_mark
+from .widgets import DisclosureButton, KeyboardFocusButton, KeyboardFocusToolButton, paint_check_mark
 
 
 # Each row pairs a learning prompt with one for an open photo.
@@ -604,6 +604,107 @@ class MessageEntrance(QGraphicsEffect):
         self.target.setGraphicsEffect(None)
 
 
+class GeneratedImageCard(QFrame):
+    def __init__(self, image):
+        super().__init__()
+        self.image = image
+        self.setObjectName("assistantCard")
+        layout = QVBoxLayout(self)
+        preview = QLabel()
+        preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        preview.setPixmap(QPixmap.fromImage(image.scaled(
+            240, 200, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)))
+        layout.addWidget(preview)
+        self.save = KeyboardFocusButton()
+        self.save.clicked.connect(self.save_result)
+        layout.addWidget(self.save)
+        self.refresh()
+
+    def refresh(self):
+        self.save.setText(tr("保存生成的图片"))
+
+    def save_result(self):
+        title = tr("保存生成的图片")
+        path, _ = QFileDialog.getSaveFileName(self, title, "", "PNG (*.png)")
+        if not path:
+            return
+        output = QSaveFile(path)
+        if not (output.open(QIODevice.OpenModeFlag.WriteOnly) and self.image.save(output, "PNG") and output.commit()):
+            QMessageBox.warning(self, title, output.errorString())
+
+
+class PreviewChoiceCard(QFrame):
+    expired = Signal()
+    requested = Signal(int)
+
+    def __init__(self, choices):
+        super().__init__()
+        self.setObjectName("assistantCard")
+        self.choices = [(choice[0], QPixmap.fromImage(choice[2])) for choice in choices]
+        self.steps = [choice[3] if len(choice) > 3 else [] for choice in choices]
+        self.index = 0
+        layout = QVBoxLayout(self)
+        self.preview = QLabel()
+        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview.setMinimumWidth(1)
+        self.preview.setFixedHeight(144)
+        layout.addWidget(self.preview)
+        row = QHBoxLayout()
+        self.buttons = []
+        for i in range(len(choices)):
+            button = KeyboardFocusToolButton()
+            button.setIcon(QIcon(self.choices[i][1]))
+            button.setObjectName("filterPreset")
+            button.setIconSize(QSize(54, 36))
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            button.setCheckable(True)
+            button.clicked.connect(lambda checked=False, index=i: self.select(index))
+            row.addWidget(button)
+            self.buttons.append(button)
+        layout.addLayout(row)
+        self.details = message_label("", "assistantMuted")
+        self.expand = DisclosureButton()
+        self.expand.setVisible(any(self.steps))
+        self.expand.toggled.connect(self.details.setVisible)
+        layout.addWidget(self.expand)
+        layout.addWidget(self.details)
+        self.details.hide()
+        self.apply = KeyboardFocusButton()
+        self.apply.clicked.connect(lambda: self.requested.emit(self.index))
+        layout.addWidget(self.apply)
+        self.refresh()
+
+    def refresh(self):
+        for button, (name, _) in zip(self.buttons, self.choices):
+            button.setText(tr(name))
+        self.apply.setText(tr("应用所选方案" if self.apply.isEnabled() else "方案已关闭"))
+        self.select(self.index)
+
+    def select(self, index):
+        self.index = index
+        steps = self.steps[index]
+        self.expand.setText(tr("执行步骤（{count}）", count=len(steps)))
+        self.details.setText("\n".join(f"{i}. {label}" for i,label in enumerate(steps, 1)))
+        for i, button in enumerate(self.buttons):
+            button.setChecked(i == index)
+        self.fit_preview()
+
+    def fit_preview(self):
+        self.preview.setPixmap(self.choices[self.index][1].scaled(
+            max(1, self.width() - 24), self.preview.height(), Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit_preview()
+
+    def expire(self):
+        self.expired.emit()
+        self.requested.disconnect()
+        self.apply.setEnabled(False)
+        self.refresh()
+
+
 class AdjustmentCard(QFrame):
     requested = Signal()
 
@@ -640,6 +741,10 @@ class AdjustmentCard(QFrame):
         row = len(changes) + 1
         grid.addWidget(self.status, row, 0)
         grid.addWidget(self.button, row, 1, 1, 3)
+        self.save_style = KeyboardFocusButton()
+        self.save_style.setObjectName("assistantAction")
+        self.can_save_style = False
+        grid.addWidget(self.save_style, row + 1, 0, 1, 4)
         self.set_state("pending")
 
     def set_before(self, edits, mask=None):
@@ -662,6 +767,8 @@ class AdjustmentCard(QFrame):
                                          kind=tr(MASK_NAMES[self.mask_kind])))
         for key, label in self.names.items():
             label.setText(tr(fields[key]))
+        self.save_style.setText(tr("保存为调色风格"))
+        self.save_style.setVisible(self.can_save_style and self.state == "applied" and self.button.isEnabled())
         status = {"pending": "待应用", "expired": "未应用", "applied": "已应用", "undone": "已撤销"}
         self.status.setText(tr(status[self.state]))
         actions = {"pending": "应用参数", "applied": "撤销", "undone": "再次应用"}
@@ -676,6 +783,7 @@ def format_value(value, key):
 
 
 class Conversation(QStackedWidget):
+    content_changed = Signal()
     example_selected = Signal(str)
     edit_requested = Signal(QWidget, str)
     retry_requested = Signal(QWidget)
@@ -769,6 +877,10 @@ class Conversation(QStackedWidget):
         self.question.setText(tr("想怎么调整这张图？" if loaded else "想了解哪种修图方法？"))
         self.update_examples()
         for card in self.findChildren(AdjustmentCard):
+            card.refresh()
+        for card in self.findChildren(GeneratedImageCard):
+            card.refresh()
+        for card in self.findChildren(PreviewChoiceCard):
             card.refresh()
 
         for action in self.findChildren(MessageAction):
@@ -906,6 +1018,7 @@ class Conversation(QStackedWidget):
                 stage.deleteLater()
             slot.removeWidget(indicator)
             slot.addWidget(wrapper)
+            slot.parentWidget().reply_wrapper = wrapper
             if animate:
                 indicator.fade_out()
             else:
@@ -925,6 +1038,7 @@ class Conversation(QStackedWidget):
                 MessageEntrance(footer, 200, delay=140)
             else:
                 MessageEntrance(wrapper, 220, rise=9)
+        self.content_changed.emit()
         return wrapper
 
     def track_user_selection(self, message):
@@ -950,6 +1064,7 @@ class Conversation(QStackedWidget):
             wrapper.retry_error.hide()
 
     def replace_reply(self, wrapper, text, *, muted=False, copyable=True, retry_state="success"):
+        self.content_changed.emit()
         wrapper.message_text = text
         wrapper.message_view.set_status_style(muted)
         wrapper.message_view.setPlainText(text)
@@ -1002,6 +1117,7 @@ class Conversation(QStackedWidget):
 
     def append_card(self, card):
         self.feed.addWidget(card)
+        self.content_changed.emit()
         if self.begin_arrival():
             MessageEntrance(card, 180, rise=6, delay=55)
 

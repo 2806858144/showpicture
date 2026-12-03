@@ -19,10 +19,10 @@ from .images import save_encoded
 
 DRAFT_SUFFIX = ".showpicture"
 DRAFT_FILTER = f"ShowPicture 草稿 (*{DRAFT_SUFFIX})"
-DRAFT_VERSION = 9
+DRAFT_VERSION = 10
 
 
-def save_draft(path: Path, source: Path, edits: EditSettings) -> None:
+def save_draft(path: Path, source: Path, edits: EditSettings, *, assistant_notes=()) -> None:
     if path.suffix.lower() != DRAFT_SUFFIX:
         raise ValueError(tr("草稿文件需要使用 {suffix} 扩展名。", suffix=DRAFT_SUFFIX))
     if path.resolve() == source.resolve():
@@ -33,11 +33,18 @@ def save_draft(path: Path, source: Path, edits: EditSettings) -> None:
         # Windows cannot express a relative path between different drives.
         source_reference = str(source.absolute())
     data = {"version": DRAFT_VERSION, "source": source_reference, "edits": asdict(edits)}
+    if assistant_notes:
+        data["assistant_notes"] = list(assistant_notes)
     payload = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
     save_encoded(QByteArray(payload), str(path))
 
 
 def load_draft(path: Path) -> tuple[Path, EditSettings]:
+    source, edits, _ = read_draft(path)
+    return source, edits
+
+
+def read_draft(path: Path):
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict) or type(data.get("version")) is not int:
@@ -81,11 +88,23 @@ def load_draft(path: Path) -> tuple[Path, EditSettings]:
                             mask.setdefault(field, 0)
             if data["version"] <= 8 and isinstance(tone := saved_edits.get("tone"), dict):
                 tone.setdefault("vibrance", 0)
-        edits = _decode(saved_edits, EditSettings)
-        _validate_edits(edits)
+            if data["version"] <= 9 and isinstance(masks := saved_edits.get("local_masks"), list):
+                for mask in masks:
+                    if isinstance(mask, dict):
+                        mask.setdefault("subject_png", "")
+        edits = decode_edit_settings(saved_edits)
     except (KeyError, ValueError) as error:
         raise ValueError("草稿的原图路径或编辑参数无效。") from error
-    return path.parent / source, edits
+    notes = data.get("assistant_notes", [])
+    if not isinstance(notes, list) or len(notes) > 5 or not all(isinstance(s, str) and 0 < len(s) <= 180 for s in notes):
+        notes = []
+    return path.parent / source, edits, tuple(notes)
+
+
+def decode_edit_settings(value):
+    edits = _decode(value, EditSettings)
+    _validate_edits(edits)
+    return edits
 
 
 def _decode(value, annotation):

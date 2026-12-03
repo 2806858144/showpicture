@@ -42,7 +42,7 @@ from .i18n import LANGUAGES, UiText, set_language, tr
 from .liquid_glass import GLASS_MODES, LiquidGlass
 from .pipeline import (
     FULL_FRAME, ColorAnalysis, EditSettings, FaceAnalysis, SourcePreparation,
-    output_size, source_projection, white_balance_at,
+    output_size, project_subject_mask, quarter_turn, source_projection, white_balance_at,
 )
 from .preview_cache import PreviewCache
 from .settings_page import SettingsPage
@@ -256,7 +256,7 @@ class EditorWindow(QMainWindow):
         self.tabs = QStackedWidget()
         self.tabs.setObjectName("toolPages")
         self.tool_navigation = ToolNavigation()
-        self.add_panel(self.build_geometry_panel(), "构图")
+        self.geometry_page = self.add_panel(self.build_geometry_panel(), "构图")
 
         self.tone = TonePanel(self.preferences)
         self.auto_button = QPushButton("自动调色")
@@ -272,7 +272,7 @@ class EditorWindow(QMainWindow):
         tone_tools.addWidget(self.styles_button, 1)
         self.tone.layout().insertLayout(0, tone_tools)
         self.tone.changed.connect(self.schedule_preview)
-        self.add_panel(self.tone, "调色")
+        self.tone_page = self.add_panel(self.tone, "调色")
         detail = QWidget()
         detail_layout = QVBoxLayout(detail)
         detail_layout.addWidget(panel_heading("图像增强"))
@@ -339,7 +339,9 @@ class EditorWindow(QMainWindow):
         self.cutout.changed.connect(self.schedule_preview)
         self.add_panel(self.cutout, "抠图换底")
         self.assistant = AssistantPanel(self)
-        self.add_panel(self.assistant, "助手", scroll=False)
+        self.tabs.insertWidget(0, self.assistant)
+        self.tool_navigation.add_tool("助手", index=0)
+        self.tabs.setCurrentWidget(self.assistant)
         self.tools_index = self.tool_navigation.count()
         self.tool_navigation.add_tool("工具")
         self.tools = SettingsPage()
@@ -362,6 +364,7 @@ class EditorWindow(QMainWindow):
         self.tool_panel.grip.width_requested.connect(self.resize_tool_panel)
         self.tool_panel.grip.drag_finished.connect(self.save_tool_panel_width)
         self.tool_panel_open = True
+        body_layout.insertWidget(0, self.assistant.history_sidebar)
         body_layout.addWidget(self.tool_panel)
         content = QHBoxLayout()
         content.setSpacing(0)
@@ -508,7 +511,7 @@ class EditorWindow(QMainWindow):
         self.status_layout.addLayout(zoom_controls)
         return status_bar
 
-    def add_panel(self, widget: QWidget, label: str, *, scroll: bool = True) -> None:
+    def add_panel(self, widget: QWidget, label: str, *, scroll: bool = True) -> QWidget:
         if scroll:
             widget.layout().setContentsMargins(16, 16, 16, 16)
             page = DragScrollArea(widget)
@@ -516,6 +519,7 @@ class EditorWindow(QMainWindow):
             page = widget
         self.tabs.addWidget(page)
         self.tool_navigation.add_tool(label)
+        return page
 
     def toggle_tool_panel(self, index: int) -> None:
         if index == self.tools_index:
@@ -539,6 +543,8 @@ class EditorWindow(QMainWindow):
     def resize_tool_panel(self, requested):
         viewport = self.tool_panel
         available = self.body.width() - self.canvas.minimumWidth() - viewport.grip.width()
+        if self.assistant.history_sidebar.isVisible():
+            available -= self.assistant.history_sidebar.width()
         viewport.preferred = max(viewport.MIN_PANEL_WIDTH, min(requested, available))
         viewport.set_extent(viewport.preferred + viewport.grip.width())
 
@@ -547,6 +553,7 @@ class EditorWindow(QMainWindow):
 
     def set_tool_panel_visible(self, visible: bool, *, animate=False) -> None:
         self.tool_panel_open = visible
+        self.assistant.sync_history_sidebar()
         self.tool_panel.transitioning = animate
         self.tool_panel.grip.setVisible(visible and not animate)
         if visible or not animate:
@@ -878,10 +885,12 @@ class EditorWindow(QMainWindow):
         return self.draft.path
 
     def has_unsaved_draft(self) -> bool:
-        return self.original is not None and self.draft.is_dirty(self.current_edits)
+        return self.original is not None and self.draft.is_dirty(self.current_edits, self.assistant.draft_notes()
+                                                                if self.assistant.keep_draft_notes else None)
 
     def save_draft(self) -> bool:
-        if self.source_path is None or not self.draft.save(self, self.source_path, lambda: self.current_edits):
+        if self.source_path is None or not self.draft.save(self, self.source_path, lambda: self.current_edits,
+                                                           note_snapshot=self.assistant.draft_notes):
             return False
         self.update_availability()
         self.file_message = partial(tr, "已保存草稿 {file}", file=self.draft.path.name)
@@ -903,7 +912,8 @@ class EditorWindow(QMainWindow):
             prompt.deleteLater()
 
     def confirm_leave_draft(self) -> bool:
-        return self.original is None or self.draft.confirm_leave(self.current_edits, self.confirm_choice, self.save_draft)
+        return self.original is None or self.draft.confirm_leave(self.current_edits, self.confirm_choice, self.save_draft,
+            notes=self.assistant.draft_notes() if self.assistant.keep_draft_notes else None)
 
     def dragEnterEvent(self, event) -> None:
         if any(url.isLocalFile() and Path(url.toLocalFile()).is_file() for url in event.mimeData().urls()):
@@ -963,21 +973,21 @@ class EditorWindow(QMainWindow):
                     return True
         return super().eventFilter(watched, event)
 
-    def load_path(self, path: str) -> None:
+    def load_path(self, path: str) -> bool:
         queued = self.export_queue.get(self.exports.source_key(self.source_path))
         queued_current_edits = queued is not None and queued == self.settings() and not self.draft.source_changed
         if not queued_current_edits and not self.confirm_leave_draft():
-            return
+            return False
         try:
             document = DraftSession.open_document(self, Path(path).absolute())
             if document is None:
-                return
+                return False
             source_path, draft = document
             original = load_image(str(source_path))
             thumbnail = to_qimage(resize_for_preview(original))
         except (OSError, ValueError) as error:
             QMessageBox.warning(self, tr("打开失败"), tr(str(error)))
-            return
+            return False
         self.canvas.finish_inline()
         self.canvas.end_mask_drag()
         self.canvas.cancel_repair()
@@ -985,7 +995,9 @@ class EditorWindow(QMainWindow):
         if self.cutout.error:
             self.cutout.set_activity()
         self.cutout.pending_color = KEEP_BACKGROUND
-        self.assistant.reset_session()
+        if not self.assistant.reset_session():
+            return False
+        self.assistant.source_digest = None
         self.original = original
         self.assistant.refresh()
         self.source_has_alpha = original.shape[2] == 4 and bool(original[..., 3].min() < 255)
@@ -1017,6 +1029,7 @@ class EditorWindow(QMainWindow):
         self.active_text_index = 0
         self.current_edits = draft.saved_edits
         self.assistant.reset_document_scope()
+        self.assistant.restore_notes(draft.assistant_notes)
         self.apply_settings(self.current_edits)
         self.filters.set_source(original, self.face_analysis)
         self.tone.set_histogram(brightness_histogram(to_array(thumbnail)))
@@ -1026,6 +1039,7 @@ class EditorWindow(QMainWindow):
         if self.workspace.currentWidget() is not self.body:
             self.return_to_editor()
         self.canvas.setFocus()
+        return True
 
     def update_file_info(self):
         if self.original is None:
@@ -1132,18 +1146,7 @@ class EditorWindow(QMainWindow):
             self.update_availability()
 
     def rotate(self, steps: int) -> None:
-        self.rotation = (self.rotation + steps) % 4
-        left, top, right, bottom = self.crop
-        if steps == 1:
-            self.crop = (1 - bottom, left, 1 - top, right)
-        else:
-            self.crop = (top, 1 - right, bottom, 1 - left)
-        previous = self.current_edits.geometry
-        rotated_geometry = replace(previous, mirror_x=previous.mirror_y, mirror_y=previous.mirror_x,
-                                   horizontal=-steps * previous.vertical, vertical=steps * previous.horizontal)
-        self.apply_settings(replace(self.current_edits, rotation=self.rotation, crop=self.crop,
-                                    geometry=rotated_geometry,
-                                    crop_ratio=self.crop_ratio[::-1] if self.crop_ratio else None))
+        self.apply_settings(quarter_turn(self.current_edits, steps))
 
     def edit_crop(self) -> None:
         rotated = rotate_right_angles(self.original, self.rotation)
@@ -1183,8 +1186,8 @@ class EditorWindow(QMainWindow):
 
     def update_grid(self):
         panel_open = self.tool_panel_open
-        self.canvas.grid = panel_open and self.grid.isChecked() and self.tabs.currentIndex() == 0
-        if not panel_open or self.tabs.currentIndex() != 1:
+        self.canvas.grid = panel_open and self.grid.isChecked() and self.tabs.currentWidget() is self.geometry_page
+        if not panel_open or self.tabs.currentWidget() is not self.tone_page:
             self.picker.setChecked(False)
         if not panel_open or self.tabs.currentWidget() is not self.overlay_scroll:
             self.canvas.finish_inline()
@@ -1196,8 +1199,14 @@ class EditorWindow(QMainWindow):
     def sync_local_mask(self):
         active = self.tool_panel_open and self.tabs.currentWidget() is self.local_tone_page
         mask = self.local_tone.active_mask() if active else None
+        key = project = None
+        if mask is not None and mask.kind in ("subject", "sky") and self.original is not None:
+            h, w = self.original.shape[:2]
+            edits = self.settings()
+            key = (w, h, edits.composition_key())
+            project = partial(project_subject_mask, mask, (w, h), edits)
         self.canvas.set_local_mask(mask if mask is not None and mask.visible else None,
-                                   self.local_tone.coverage.isChecked())
+                                   self.local_tone.coverage.isChecked(), subject_key=key, subject_projection=project)
 
     def sync_repair_tool(self):
         active = (self.original is not None and self.tool_panel_open and self.tabs.currentWidget() is self.repair_page
@@ -1703,14 +1712,16 @@ class EditorWindow(QMainWindow):
         if self.text_required_notice.isVisible():
             self.position_text_required_notice()
 
-    def export_image(self) -> None:
+    def export_image(self, *, initial=None):
         if self.original is None or self.export_task is not None:
             return
         edits = self.current_edits
-        selection = choose_export(self, self.original, edits, self.pool, self.source_path, self.face_analysis)
+        selection = choose_export(self, self.original, edits, self.pool, self.source_path, self.face_analysis, initial=initial)
         if selection is not None:
             path, data = selection
             self.export_to(str(path), data, edits=edits)
+            return True
+        return False
 
     def copy_parameters(self) -> None:
         if self.original is None:
@@ -1770,14 +1781,17 @@ class EditorWindow(QMainWindow):
         self.file_message_timer.start()
         self.update_status()
 
-    def open_export_queue(self) -> None:
-        exported, exported_count, failed_count = self.exports.show(self, self.pool, self.source_path)
+    def open_export_queue(self, *, initial=None):
+        current = self.settings() if self.original is not None else None
+        exported, exported_count, failed_count = self.exports.show(self, self.pool, self.source_path,
+                                                                  initial=initial, current=current)
         if exported is not None:
             self.last_exported_edits = exported
         self.update_availability()
         self.file_message = partial(queue_summary, len(self.export_queue), exported_count, failed_count)
         self.file_message_timer.start()
         self.update_status()
+        return exported_count, failed_count
 
     def confirm_close_queue(self) -> bool:
         return self.exports.confirm_close(self.confirm_choice)
@@ -1850,8 +1864,11 @@ class EditorWindow(QMainWindow):
         if not self.confirm_close_queue() or not self.confirm_leave_draft():
             event.ignore()
             return
+        if not self.assistant.archive_chat():
+            event.ignore()
+            return
         self.closing = True
-        self.assistant.reset_session()
+        self.assistant.reset_session(archive=False)
         self.liquid_glass.close()
         self.preview_timer.stop()
         self.pool.waitForDone()

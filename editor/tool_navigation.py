@@ -129,6 +129,9 @@ class ToolPanelViewport(QWidget):
         self.sync_children()
 
 
+TOOL_ICON_LABELS = ("构图", "调色", "细节", "滤镜", "文字", "局部调色", "污点修复", "抠图换底", "助手", "工具")
+
+
 def tool_icon(index: int, color: str, pixel_ratio: float) -> QIcon:
     size = 20
     pixmap = QPixmap(round(size * pixel_ratio), round(size * pixel_ratio))
@@ -327,14 +330,16 @@ class ToolNavigation(QListWidget):
             painter.end()
         super().paintEvent(event)
 
-    def add_tool(self, label):
+    def add_tool(self, label, *, index=None):
         item = QListWidgetItem(label)
         item.setData(Qt.ItemDataRole.UserRole, label)
-        self.addItem(item)
+        self.insertItem(self.count() if index is None else index, item)
 
     def set_editing_available(self, available):
-        for row in range(self.count() - 2):
+        for row in range(self.count()):
             item = self.item(row)
+            if item.data(Qt.ItemDataRole.UserRole) in ("助手", "工具"):
+                continue
             flags = item.flags()
             enabled = Qt.ItemFlag.ItemIsEnabled
             item.setFlags(flags | enabled if available else flags & ~enabled)
@@ -404,7 +409,8 @@ class ToolNavigation(QListWidget):
             active = row == self.active_row
             color = self.colors["text_selected_label" if active else "muted"]
             assistant = item.data(Qt.ItemDataRole.UserRole) == "助手" and not self.assistant_icon.isNull()
-            item.setIcon(self.assistant_icon if assistant else tool_icon(row, color, self.devicePixelRatioF()))
+            icon_index = TOOL_ICON_LABELS.index(item.data(Qt.ItemDataRole.UserRole))
+            item.setIcon(self.assistant_icon if assistant else tool_icon(icon_index, color, self.devicePixelRatioF()))
             item.setToolTip(tr("收起「{name}」面板" if active and self.panel_open else "展开「{name}」面板", name=self.assistant_name if assistant else item.text()))
         self.invalidate_glass()
 

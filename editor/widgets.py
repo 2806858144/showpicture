@@ -53,6 +53,19 @@ class KeyboardFocusButton(QPushButton):
             option.state &= ~QStyle.StateFlag.State_HasFocus
 
 
+class DisclosureButton(KeyboardFocusButton):
+    """Toggle a section without painting its expanded state as a selection."""
+
+    def __init__(self, text=""):
+        super().__init__(text)
+        self.setCheckable(True)
+        self.setAutoDefault(False)
+
+    def initStyleOption(self, option):
+        super().initStyleOption(option)
+        option.state &= ~QStyle.StateFlag.State_On
+
+
 class KeyboardFocusToolButton(QToolButton):
     def __init__(self):
         super().__init__()
@@ -88,6 +101,11 @@ class CheckBox(QCheckBox):
     def __init__(self, text):
         super().__init__(text)
         self._check_ink = QColor(DARK["accent_text"])
+
+    def initStyleOption(self, option):
+        super().initStyleOption(option)
+        if not option.state & QStyle.StateFlag.State_KeyboardFocusChange:
+            option.state &= ~QStyle.StateFlag.State_HasFocus
 
     @Property(QColor)
     def checkInk(self):

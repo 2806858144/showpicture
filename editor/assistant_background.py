@@ -4,6 +4,7 @@ from PySide6.QtCore import QObject, QTimer, Slot
 
 from cutout.matte import CutoutSettings
 from cutout.panel import BACKGROUND_PRESETS
+from .assistant_state import EditGuard
 from .i18n import tr
 from .worker import RenderTask
 
@@ -16,7 +17,7 @@ class BackgroundEdit(QObject):
         self.panel = panel
         self.editor = panel.editor
         self.before = before
-        self.scope_revision = revision
+        self.guard = EditGuard(panel, before, revision)
         self.restore_original = color == "original"
         self.color = tuple(bytes.fromhex(color[1:])) if color.startswith("#") else None
         self.caption = ("原背景" if self.restore_original else
@@ -31,9 +32,7 @@ class BackgroundEdit(QObject):
     def valid(self):
         if not self.current():
             return False
-        if (self.before != self.editor.current_edits or self.scope_revision != self.panel.scope_revision
-                or self.hidden_strokes != self.editor.repair_effects_hidden
-                or self.editor.edit_history.group_start is not None):
+        if not self.guard.current(allow_preview_refresh=True):
             self.finish(tr("编辑状态已改变，请重新发送换底请求。"))
             return False
         return True

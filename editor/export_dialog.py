@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (
 )
 
 from fileio.images import format_file_size
+from .assistant_export import requested_size
 from .i18n import tr
 from .pipeline import output_size
 from .theme import DARK
@@ -13,7 +14,7 @@ from .worker import ExportPreviewTask
 
 
 class ExportDialog(QDialog):
-    def __init__(self, original, settings, pool, parent=None, *, face_analysis=None):
+    def __init__(self, original, settings, pool, parent=None, *, face_analysis=None, initial=None):
         super().__init__(parent)
         self.setWindowTitle(tr("导出图片"))
         self.original = original
@@ -67,6 +68,14 @@ class ExportDialog(QDialog):
         self.size_label = QLabel(tr("正在计算…"))
         height, width = original.shape[:2]
         self.full_size = output_size(width, height, settings)
+        initial = initial or {}
+        self.format.setCurrentIndex(1 if initial.get("format") == "jpeg" else 0)
+        self.quality.setValue(initial.get("quality", 95))
+        self.requested_dimensions = requested_size(*self.full_size, initial)
+        if self.requested_dimensions:
+            w, h = self.requested_dimensions
+            self.scale.addItem(f"{w} × {h}", "pixels")
+            self.scale.setCurrentIndex(self.scale.count() - 1)
         self.form = QFormLayout()
         self.form.addRow(tr("文件格式"), format_options)
         self.form.addRow(tr("JPEG 质量"), self.quality)
@@ -98,6 +107,8 @@ class ExportDialog(QDialog):
         image_format = self.format.currentData()
         quality = self.quality.value() if image_format == b"jpeg" else 0
         percent = self.scale.currentData()
+        if percent == "pixels":
+            return image_format, quality, self.requested_dimensions
         if percent is None:
             percent = self.custom_scale.value()
         width, height = self.full_size

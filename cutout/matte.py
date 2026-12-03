@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 
 from fileio.images import rgb_on_white
-from geometry.operations import resize_for_preview, resize_image
+from geometry.operations import preview_size, resize_for_preview, resize_image
 
 
 MAX_MATTE_EDGE = 1024
@@ -82,6 +82,17 @@ def decode_matte(encoded: str) -> np.ndarray:
     rgba = cv2.cvtColor(pixels, cv2.COLOR_BGRA2RGBA)
     rgba.setflags(write=False)
     return rgba
+
+
+def encode_alpha(alpha):
+    height, width = alpha.shape
+    sample = cv2.resize(alpha, preview_size(width, height, MAX_MATTE_EDGE), interpolation=cv2.INTER_AREA)
+    rgba = np.zeros((*sample.shape, 4), dtype=np.uint8)
+    rgba[..., 3] = sample
+    ok, png = cv2.imencode(".png", rgba)
+    if not ok:
+        raise ValueError("无法保存主体蒙版。")
+    return b64encode(png).decode("ascii")
 
 
 @lru_cache(maxsize=1)

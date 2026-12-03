@@ -1,0 +1,30 @@
+{"id":"read-dark","scene":"dark","prompt":"这张图偏暗吗？只分析，别改。","action":"chat","changes":{}}
+{"id":"read-clipping","scene":"backlit","prompt":"How much of the preview is pure white? Do not edit.","action":"chat","changes":{}}
+{"id":"raise-shadows","scene":"dark","prompt":"只把全图阴影设为 +24。","action":"apply","changes":{"shadows":24}}
+{"id":"explicit-exposure","scene":"backlit","prompt":"Set global exposure to +6 and highlights to -15.","action":"apply","changes":{"exposure":6,"highlights":-15}}
+{"id":"local-temperature","scene":"mask","prompt":"只把选中蒙版的色温调到 -12。","action":"apply","changes":{"temperature":-12}}
+{"id":"local-saturation","scene":"mask","prompt":"Set saturation in the selected region to 18.","action":"apply","changes":{"saturation":18}}
+{"id":"suggest-settings","scene":"dark","prompt":"建议一个 +15 阴影的方案，我确认后再应用。","action":"suggest","changes":{"shadows":15}}
+{"id":"white-background","scene":"alpha","prompt":"把背景换成白色。","action":"background","changes":{"color":"#FFFFFF"}}
+{"id":"transparent","scene":"alpha","prompt":"Remove the background and keep transparency.","action":"background","changes":{"color":"transparent"}}
+{"id":"restore-background","scene":"alpha","prompt":"恢复原背景。","action":"background","changes":{"color":"original"}}
+{"id":"inspect-state","scene":"mask","prompt":"整图和选区各自有哪些编辑？","action":"chat","changes":{}}
+{"id":"recover","scene":"backlit","prompt":"提亮暗部并复查高光，避免增加过曝。","action":"recover_shadows","changes":{"strength":28},"tolerance":{"strength":[1,60]}}
+{"id":"face","scene":"portrait","prompt":"Brighten just the face with a new feathered local mask.","action":"brighten_face","changes":{"strength":20},"tolerance":{"strength":[1,60]}}
+{"id":"background-mask","scene":"portrait","prompt":"用主体轮廓的反选蒙版把原背景曝光设为 -25，保留人物不变。","action":"subject_adjustment","changes":{"region":"background","adjustments":{"exposure":-25}}}
+{"id":"subject-mask","scene":"portrait","prompt":"Set the subject's local saturation to +12 without touching the background.","action":"subject_adjustment","changes":{"region":"subject","adjustments":{"saturation":12}}}
+{"id":"blue-hsl","scene":"backlit","prompt":"只把蓝色色域的饱和度调到 +18。","action":"color_recipe","changes":{"hsl":{"blue":{"saturation":18}}}}
+{"id":"curve","scene":"backlit","prompt":"Set the master tone curve to 0, 58, 128, 202, 255.","action":"color_recipe","changes":{"curves":{"master":[0,58,128,202,255]}}}
+{"id":"filter-strength","scene":"portrait","prompt":"应用暖棕胶片 amber，强度 45。","action":"color_recipe","changes":{"filter":"amber","filter_strength":45}}
+{"id":"compare","scene":"portrait","prompt":"让我预览对比 amber 和 cinema，两套都先不要应用。","action":"compare_filters","changes":{"presets":["amber","cinema"]}}
+{"id":"crop","scene":"portrait","prompt":"Preview a 5:7 centered crop.","action":"preview_composition","changes":{"center_crop":"5:7"}}
+{"id":"rotate-flip","scene":"portrait","prompt":"先向右旋转90度，再水平镜像，先给我预览。","action":"preview_composition","changes":{"turn":"right","flip":"horizontal"}}
+{"id":"id-photo","scene":"portrait","prompt":"白底一寸证件照，轻微磨皮 15。","action":"preview_id_photo","changes":{"color":"#FFFFFF","beauty":15}}
+{"id":"export-jpeg","scene":"dark","prompt":"Review JPEG export at quality 88, long edge 800 pixels.","action":"prepare_export","changes":{"target":"current","format":"jpeg","quality":88,"long_edge":800}}
+{"id":"batch","scene":"backlit","prompt":"把当前全局调色复制给导出队列，全部导出 PNG，长边 1024。","action":"prepare_export","changes":{"target":"queue","copy_current_tone":true,"format":"png","long_edge":1024}}
+{"id":"no-document","scene":"empty","prompt":"Apply smoothing to the current image.","action":"chat","changes":{}}
+{"id":"followup","scene":"portrait","prompt":"把人脸磨皮从上次的30减到15。","action":"apply","changes":{"beauty":15}}
+{"id":"unsupported","scene":"dark","prompt":"把照片生成一个五秒钟的三维视频。","action":"chat","changes":{}}
+{"id": "face-count", "scene": "portrait", "prompt": "请用本地人脸检测，告诉我人脸数量和位置。", "action": "inspect_faces", "changes": {}}
+{"id": "sky", "scene": "backlit", "prompt": "仅用天空蒙版将天空区域曝光设置为-18。", "action": "sky_adjustment", "changes": {"exposure": -18}}
+{"id": "caption", "scene": "portrait", "prompt": "在右下角添加文字 Hello，字号设为5。", "action": "add_text", "changes": {"text": "Hello", "position": "bottom_right", "size": 5}}

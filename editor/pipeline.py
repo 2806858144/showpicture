@@ -4,7 +4,7 @@ from threading import Lock
 import cv2
 import numpy as np
 
-from cutout.matte import CutoutSettings, apply_background, apply_matte
+from cutout.matte import CutoutSettings, apply_background, apply_matte, decode_matte
 from dehaze.dark_channel import remove_haze
 from detail.filters import apply_detail, reduce_noise
 from detail.repair import RepairStroke, repair_spots
@@ -56,12 +56,31 @@ class EditSettings:
         return self.composition_key(), self.cutout.matte_key(), self.repair_strokes
 
 
+def quarter_turn(edits, steps):
+    left, top, right, bottom = edits.crop
+    crop = ((1 - bottom, left, 1 - top, right) if steps == 1
+            else (top, 1 - right, bottom, 1 - left))
+    previous = edits.geometry
+    geometry = replace(previous, mirror_x=previous.mirror_y, mirror_y=previous.mirror_x,
+                       horizontal=-steps * previous.vertical, vertical=steps * previous.horizontal)
+    return replace(edits, rotation=(edits.rotation + steps) % 4, crop=crop, geometry=geometry,
+                   crop_ratio=edits.crop_ratio[::-1] if edits.crop_ratio else None)
+
+
 class FaceAnalysis:
     def __init__(self, original: np.ndarray):
         self.original = original
         self.lock = Lock()
         self.geometry_key = None
         self.faces = np.empty((0, 15), dtype=np.float32)
+
+    def cached_boxes(self, edits):
+        if not self.lock.acquire(blocking=False):
+            return None
+        try:
+            return self.faces[:, :4].copy() if self.geometry_key == edits.composition_key() else None
+        finally:
+            self.lock.release()
 
     def for_frame(self, edits: EditSettings, width: int, height: int) -> np.ndarray:
         key = edits.composition_key()
@@ -117,6 +136,26 @@ def _compose_image(
         image = resize_for_preview(image, max_preview_edge)
     scale = max(image.shape[:2]) / max_edge
     return correct_geometry(image, edits.geometry), scale
+
+
+def project_subject_mask(mask, source_size, edits, width, height, *, preview=False):
+    """Sample a source-anchored silhouette in the requested output coordinate system."""
+    alpha = decode_matte(mask.subject_png)[..., 3]
+    sw, sh = source_size
+    mw, mh = alpha.shape[1], alpha.shape[0]
+    projection, _ = source_projection(sw, sh, edits, preview=preview)
+    fw, fh = (sh, sw) if edits.rotation % 2 else (sw, sh)
+    l, t, r, b = crop_bounds(fw, fh, edits.crop)
+    cw, ch = (preview_size(r-l, b-t) if preview else (r-l, b-t))
+    ow, oh = rotated_size(cw, ch, edits.rotation_angle, crop_corners=edits.crop_rotation_corners)
+
+    def scale(x, y):
+        return np.array([[x, 0, (x-1)/2], [0, y, (y-1)/2], [0, 0, 1]])
+
+    matrix = scale(width/ow, height/oh) @ projection @ scale(sw/mw, sh/mh)
+    result = cv2.warpPerspective(alpha, matrix, (width, height), flags=cv2.INTER_LINEAR,
+                                 borderMode=cv2.BORDER_REPLICATE)
+    return 255 - result if mask.inverted else result
 
 
 def color_analysis_image(original: np.ndarray, edits: EditSettings, *, source_cache=None) -> np.ndarray:
@@ -338,7 +377,9 @@ def render_image(
         colors, face_count = beautify_faces(colors, edits.beauty, faces, face_filter=edits.face_filter)
     if edits.local_masks:
         height, width = original.shape[:2]
-        colors = apply_local_tone(colors, edits.local_masks, output_size(width, height, edits))
+        colors = apply_local_tone(colors, edits.local_masks, output_size(width, height, edits),
+                                 project_subject=lambda m, w, h: project_subject_mask(
+                                     m, (width, height), edits, w, h, preview=preview))
     image = _merge_rgb(image, rgb, colors)
     image = apply_background(image, edits.cutout.color)
     if include_overlays:

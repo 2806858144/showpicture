@@ -27,12 +27,15 @@ def write_draft(path, payload):
     path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
 
-@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6, 7, 8, DRAFT_VERSION])
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6, 7, 8, 9, DRAFT_VERSION])
 def test_load_draft_versions(tmp_path, version):
     source = tmp_path / "原图.png"
     draft = tmp_path / "测试.showpicture"
     fields = asdict(MODERN_EDITS)
     expected = MODERN_EDITS
+    if version <= 9:
+        for mask in fields["local_masks"]:
+            del mask["subject_png"]
     if version <= 8:
         del fields["tone"]["vibrance"]
         expected = replace(expected, tone=replace(expected.tone, vibrance=0))
