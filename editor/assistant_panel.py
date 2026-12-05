@@ -10,7 +10,7 @@ from threading import Event
 
 import numpy as np
 from PySide6.QtCore import QBuffer, QTimer, QEvent, QIODevice, QPointF, QRectF, QSize, Qt, Signal, Slot
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QTextCursor
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QTextCursor
 from PySide6.QtWidgets import (
     QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
     QScrollArea, QSizePolicy, QStyle, QVBoxLayout, QWidget,
@@ -37,16 +37,28 @@ from .assistant_workflows import (
     composition_preview, face_adjustment, filter_previews, id_photo_preview, recover_shadows, subject_adjustment,
 )
 from .assistant_client import (
-    AssistantClient, FIELDS, INSTRUCTIONS, LOCAL_FIELDS, NONNEGATIVE_FIELDS, endpoint, endpoint_origin,
+    AssistantClient, FIELDS, INSTRUCTIONS, LOCAL_FIELDS, NONNEGATIVE_FIELDS, effort_levels, endpoint, endpoint_origin,
     extract_plan, http_host_kind, parse_plan, slider_values,
 )
+from .animated_menu import AnimatedDropdownButton
 from .i18n import tr
 from .assistant_identity import Identity, IdentityDialog, avatar_icon
+from .assistant_effort import EFFORT_LABELS, HIGHLIGHT_EFFORTS, EffortPopup, EffortTrigger
+from .assistant_composer import ComposerFrame, VoiceButton
 from .assistant_conversation import AdjustmentCard, Conversation, GeneratedImageCard, PreviewChoiceCard, show_user_text_menu
 from .pipeline import ColorAnalysis, output_size, project_subject_mask
 from .tool_navigation import tool_icon
+from .speech_input import SpeechInput
 from .squish_switch import SquishSwitch
 from .widgets import DisclosureButton, DropdownBox, KeyboardFocusButton, KeyboardFocusToolButton, save_cancel_buttons
+
+
+DICTATION_HINTS = {
+    "downloading": "正在下载本地语音模型…",
+    "starting": "正在启动麦克风…",
+    "listening": "正在聆听…",
+    "stopping": "正在完成识别…",
+}
 
 
 def credential(address, new_value=None):
@@ -97,6 +109,16 @@ class AssistantConfig(QDialog):
         self.reveal.toggled.connect(self.toggle_secret)
         layout.addWidget(QLabel(tr("语言模型")))
         layout.addSpacing(8)
+        self.protocol = DropdownBox()
+        for label, value in (("根据地址识别", "auto"), ("OpenAI Chat Completions", "openai"),
+                             ("Anthropic Messages", "anthropic")):
+            self.protocol.addItem(tr(label), value)
+        protocol_label = QLabel(tr("接口格式"))
+        protocol_label.setBuddy(self.protocol)
+        layout.addWidget(protocol_label)
+        layout.addSpacing(5)
+        layout.addWidget(self.protocol)
+        layout.addSpacing(16)
         for title, field in ((tr("接口地址"), self.address), (tr("模型名称"), self.model), ("API Key", self.secret)):
             label = QLabel(title)
             label.setBuddy(field)
@@ -180,9 +202,10 @@ class AssistantConfig(QDialog):
         self.preference.setPlaceholderText(tr("例如：保留肤质，避免过度锐化"))
         privacy.addWidget(preference_label)
         privacy.addWidget(self.preference)
-        self.auto_preview = SquishSwitch("允许此模型在未附图时按需读取整图或局部预览", colors=panel.editor.colors, wrap_label=True)
+        self.auto_preview = SquishSwitch("允许此模型按需读取整图或局部预览", colors=panel.editor.colors, wrap_label=True)
         self.address.textChanged.connect(self.refresh_visual_access)
         self.model.textChanged.connect(self.refresh_visual_access)
+        self.protocol.currentIndexChanged.connect(self.refresh_visual_access)
         self.refresh_visual_access()
         privacy.addWidget(self.auto_preview)
         self.draft_notes = SquishSwitch("随草稿保存并恢复最近的修图请求摘要", colors=panel.editor.colors, wrap_label=True)
@@ -220,6 +243,7 @@ class AssistantConfig(QDialog):
         outer.addLayout(footer)
         self.resize(440, self.sizeHint().height())
         self.resize_form()
+        self.protocol.currentIndexChanged.connect(self.clear_result)
 
     def resize_form(self):
         screen = self.screen().availableGeometry()
@@ -228,7 +252,7 @@ class AssistantConfig(QDialog):
 
     def refresh_visual_access(self):
         try:
-            pair = endpoint(self.address.text()), self.model.text().strip()
+            pair = endpoint(self.address.text(), self.protocol.currentData()), self.model.text().strip()
         except ValueError:
             pair = None
         self.auto_preview.setChecked(pair in self.panel.visual_access)
@@ -248,7 +272,7 @@ class AssistantConfig(QDialog):
         if self.secret_edited:
             return
         try:
-            address = endpoint(self.address.text())
+            address = endpoint(self.address.text(), self.protocol.currentData())
         except ValueError:
             return
         if address == self.loaded_secret_address:
@@ -285,7 +309,7 @@ class AssistantConfig(QDialog):
         model = self.model.text().strip()
         if not model:
             raise ValueError(tr("请填写模型名称。"))
-        address = endpoint(self.address.text())
+        address = endpoint(self.address.text(), self.protocol.currentData())
         self.sync_secret()
         return address, model, self.secret.text().strip()
 
@@ -353,6 +377,7 @@ class AssistantConfig(QDialog):
         self.panel.editor.preferences.setValue("assistant/keepDraftNotes", self.panel.keep_draft_notes)
         if not self.panel.keep_draft_notes:
             self.panel.restored_notes = ()
+        self.panel.refresh_composer_options()
         self.panel.editor.update_availability()
         if target_changed and self.panel.busy:
             self.panel.stop_request()
@@ -394,11 +419,6 @@ def preview_image(editor, edge):
     return image
 
 
-def preview_url(editor):
-    image = preview_image(editor, 768)
-    return encode_preview(image)
-
-
 def encode_preview(image):
     image_format = "PNG" if has_transparency(image) else "JPEG"
     buffer = QBuffer()
@@ -408,20 +428,52 @@ def encode_preview(image):
     return f"data:image/{image_format.lower()};base64," + bytes(buffer.data().toBase64()).decode("ascii")
 
 
-def attachment_icon(color, ratio):
-    pixmap = QPixmap(round(20 * ratio), round(20 * ratio))
+def effort_icon(color, ratio):
+    pixmap = QPixmap(round(18 * ratio), round(18 * ratio))
     pixmap.setDevicePixelRatio(ratio)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setPen(QPen(QColor(color), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+    painter.setPen(QPen(QColor(color), 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
                         Qt.PenJoinStyle.RoundJoin))
-    painter.drawRoundedRect(2, 3, 16, 14, 3, 3)
-    painter.drawPoint(7, 7)
-    painter.drawLine(4, 15, 10, 9)
-    painter.drawLine(10, 9, 16, 15)
+    for x, y, size in ((8, 9, 4), (14.5, 4.5, 2)):
+        path = QPainterPath(QPointF(x, y - size))
+        path.quadTo(x + 0.5, y - 0.5, x + size, y)
+        path.quadTo(x + 0.5, y + 0.5, x, y + size)
+        path.quadTo(x - 0.5, y + 0.5, x - size, y)
+        path.quadTo(x - 0.5, y - 0.5, x, y - size)
+        painter.drawPath(path)
     painter.end()
-    return pixmap
+    return QIcon(pixmap)
+
+
+class ComposerModelButton(AnimatedDropdownButton):
+    HORIZONTAL_PADDING = 30
+
+    def __init__(self):
+        super().__init__("")
+        self.caption = ""
+
+    def set_caption(self, caption):
+        if self.caption != caption:
+            self.caption = caption
+            self.updateGeometry()
+            self.update_caption()
+
+    def sizeHint(self):
+        width = min(146, self.fontMetrics().horizontalAdvance(self.caption)) + self.HORIZONTAL_PADDING
+        return QSize(width, 30)
+
+    def minimumSizeHint(self):
+        return QSize(60, 30)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.update_caption()
+
+    def update_caption(self):
+        width = max(0, self.width() - self.HORIZONTAL_PADDING)
+        self.setText(self.fontMetrics().elidedText(self.caption, Qt.TextElideMode.ElideRight, width))
 
 
 class SendButton(KeyboardFocusToolButton):
@@ -464,7 +516,7 @@ class AssistantPanel(QWidget):
         self.editor = editor
         self.identity = Identity.load(editor.preferences)
         self.client = AssistantClient(self)
-        self.client.stream_progress.connect(lambda n: self.conversation.set_wait_stage("正在接收回复 · {count} 字符", count=str(n))
+        self.client.stream_progress.connect(lambda _: self.conversation.clear_wait_stage()
                                             if self.request is not None and self.busy else None)
         self.address = editor.preferences.value("assistant/address", "", type=str)
         self.model = editor.preferences.value("assistant/model", "", type=str)
@@ -537,6 +589,11 @@ class AssistantPanel(QWidget):
         self.chat_caption.setTextFormat(Qt.TextFormat.PlainText)
         self.chat_caption.hide()
         layout.addWidget(self.chat_caption)
+        self.conversation_area = QWidget(self)
+        conversation_layout = QVBoxLayout(self.conversation_area)
+        conversation_layout.setContentsMargins(0, 0, 0, 0)
+        conversation_layout.setSpacing(layout.spacing())
+        layout.addWidget(self.conversation_area, 1)
         self.conversation = Conversation()
         self.conversation.content_changed.connect(lambda: self.chat_timer.start())
         self.editing_message = None
@@ -544,7 +601,7 @@ class AssistantPanel(QWidget):
         self.conversation.edit_requested.connect(self.edit_message)
         self.conversation.retry_requested.connect(self.retry_last)
         self.conversation.example_selected.connect(self.use_example)
-        layout.addWidget(self.conversation, 1)
+        conversation_layout.addWidget(self.conversation, 1)
         self.scope_row = QWidget()
         target_row = QHBoxLayout(self.scope_row)
         target_row.setContentsMargins(0, 0, 0, 0)
@@ -554,40 +611,48 @@ class AssistantPanel(QWidget):
         self.scope_label.setBuddy(self.scope)
         target_row.addWidget(self.scope_label)
         target_row.addWidget(self.scope, 1)
-        layout.addWidget(self.scope_row)
+        conversation_layout.addWidget(self.scope_row)
         self.scope.currentIndexChanged.connect(self.scope_changed)
         self.scope.activated.connect(self.remember_scope)
         editor.local_tone.view_changed.connect(self.sync_selection)
-        self.composer = composer = QFrame()
-        composer.setObjectName("assistantComposer")
+        self.composer = composer = ComposerFrame()
+        self.speech_input = SpeechInput(self)
         box = QVBoxLayout(composer)
-        box.setContentsMargins(10, 8, 10, 8)
-        box.setSpacing(3)
+        box.setContentsMargins(12, 12, 10, 10)
+        box.setSpacing(6)
         self.input = AssistantInput()
         self.input.setObjectName("assistantInput")
+        self.input.setTabChangesFocus(True)
         self.input.setPlaceholderText("描述你想要的效果…")
         self.input.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.input.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.input.document().setDocumentMargin(2)
         self.input.document().documentLayout().documentSizeChanged.connect(self.resize_input)
+        self.input.document().contentsChange.connect(composer.notify_text_change)
         self.input.installEventFilter(self)
         self.resize_input()
         box.addWidget(self.input)
         actions = QHBoxLayout()
-        self.attach = KeyboardFocusButton()
-        self.attach.setObjectName("assistantAttach")
-        self.attach.setCheckable(True)
-        self.attach.setIconSize(QSize(20, 20))
-        self.attach.setToolTip("将当前效果的缩略图发送到配置的接口")
-        self.attach.toggled.connect(self.refresh_thumbnail)
-        self.attach.toggled.connect(self.update_send)
-        actions.addWidget(self.attach)
+        actions.setSpacing(5)
+        self.model_picker = ComposerModelButton()
+        self.model_picker.setObjectName("assistantModelPicker")
+        self.model_picker.menu().preparing.connect(self.build_model_menu)
+        actions.addWidget(self.model_picker)
+        self.effort_picker = EffortTrigger("")
+        self.effort_picker.setObjectName("assistantEffortPicker")
+        self.effort_picker.setIconSize(QSize(16, 16))
+        self.effort_popup = EffortPopup(self)
+        self.effort_picker.pressed.connect(self.effort_popup.toggle)
+        actions.addWidget(self.effort_picker)
         actions.addStretch()
         self.cancel_edit = KeyboardFocusButton("取消编辑")
         self.cancel_edit.setObjectName("assistantAction")
         self.cancel_edit.clicked.connect(self.finish_edit)
         self.cancel_edit.hide()
         actions.addWidget(self.cancel_edit)
+        self.voice_button = VoiceButton(self.speech_input.available)
+        self.voice_button.clicked.connect(self.toggle_dictation)
+        actions.addWidget(self.voice_button)
         self.send = SendButton()
         self.send.setObjectName("assistantSend")
         self.send.setFixedSize(32, 32)
@@ -598,6 +663,15 @@ class AssistantPanel(QWidget):
         self.input.textChanged.connect(lambda: self.chat_timer.start())
         actions.addWidget(self.send)
         box.addLayout(actions)
+        self.voice_status = QLabel()
+        self.voice_status.setObjectName("assistantMuted")
+        self.voice_status.setWordWrap(True)
+        self.voice_status.hide()
+        box.addWidget(self.voice_status)
+        self.speech_input.state_changed.connect(self.refresh_voice_state)
+        self.speech_input.text_ready.connect(self.insert_dictation)
+        self.speech_input.failed.connect(self.show_voice_error)
+        self.input.textChanged.connect(self.clear_voice_error)
         layout.addWidget(composer)
         self.update_send()
 
@@ -610,7 +684,8 @@ class AssistantPanel(QWidget):
 
     def update_input_hint(self, preedit):
         # Qt draws preedit text before it becomes part of the document.
-        self.input.setPlaceholderText("" if preedit else tr("描述你想要的效果…"))
+        hint = DICTATION_HINTS.get(self.speech_input.state, "描述你想要的效果…")
+        self.input.setPlaceholderText("" if preedit else tr(hint))
 
     def eventFilter(self, watched, event):
         if (watched is self.input and event.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)
@@ -659,6 +734,7 @@ class AssistantPanel(QWidget):
 
     def finish_edit(self):
         if self.editing_message is not None:
+            self.speech_input.cancel()
             self.clear_retry_button(only_ephemeral=True)
             self.editing_message = None
             self.cancel_edit.hide()
@@ -666,6 +742,7 @@ class AssistantPanel(QWidget):
             self.saved_input = ""
 
     def use_example(self, prompt):
+        self.speech_input.cancel()
         self.input.setPlainText(prompt)
         self.input.moveCursor(QTextCursor.MoveOperation.End)
         self.input.setFocus()
@@ -684,10 +761,9 @@ class AssistantPanel(QWidget):
         self.send.update()
         self.cancel_edit.setEnabled(not busy)
         self.history_sidebar.list.setEnabled(not busy)
-        self.attach.setEnabled(not busy and self.editor.original is not None and not self.detached)
         self.conversation.set_editing_enabled(not busy)
         self.new_conversation.setEnabled(not busy and bool(self.conversation.feed.count()
-                                                            or self.input.toPlainText() or self.attach.isChecked()))
+                                                            or self.input.toPlainText()))
 
     def send_or_stop(self):
         if self.busy:
@@ -787,18 +863,95 @@ class AssistantPanel(QWidget):
             self.workflow = None
             done(result, error)
 
-    def refresh_thumbnail(self):
-        if self.attach.isChecked() and self.editor.original is not None:
-            image = preview_image(self.editor, 64)
-            self.attach.setIconSize(QSize(28, 20))
-            self.attach.setIcon(QIcon(QPixmap.fromImage(image)))
-            self.attach.setText(tr("已附图") + "  ×")
-            self.attach.setToolTip(tr("移除附图"))
+    def reasoning_key(self):
+        target = json.dumps([self.address, self.model]).encode()
+        return "assistant/reasoningEffort/" + sha256(target).hexdigest()
+
+    def reasoning_effort(self):
+        level = self.editor.preferences.value(self.reasoning_key(), "", type=str)
+        return level if level in effort_levels(self.address) else ""
+
+    def set_reasoning_effort(self, level):
+        self.editor.preferences.setValue(self.reasoning_key(), level)
+        self.refresh_composer_options()
+
+    def refresh_composer_options(self):
+        model = self.model or tr("连接模型")
+        self.model_picker.set_caption(model)
+        self.model_picker.setToolTip(model)
+        self.model_picker.setAccessibleName(tr("模型：{model}", model=model))
+        level = self.reasoning_effort()
+        self.composer.set_effort_highlight(level in HIGHLIGHT_EFFORTS, self.editor.colors["accent"])
+        effort = tr(EFFORT_LABELS[level])
+        self.effort_picker.setText(effort)
+        adjustable = len(effort_levels(self.address)) > 1
+        hint = ("思考程度由接口和模型支持的档位决定。" if adjustable
+                else "调整 Claude 思考程度请使用 Anthropic Messages 接口。")
+        self.effort_picker.setToolTip(tr(hint))
+        self.effort_picker.setAccessibleName(tr("思考程度：{level}", level=effort))
+        self.effort_picker.setEnabled(bool(self.address and self.model and adjustable))
+        self.effort_popup.sync()
+
+    def build_model_menu(self):
+        menu = self.model_picker.menu()
+        menu.clear()
+        menu.addAction(tr("助手配置"), lambda: self.configure())
+
+    def toggle_dictation(self):
+        if self.speech_input.state == "idle":
+            self.voice_status.hide()
+            self.input.setFocus(Qt.FocusReason.OtherFocusReason)
+            self.speech_input.start(self.editor.language)
         else:
-            self.attach.setIconSize(QSize(18, 18))
-            self.attach.setIcon(self.photo_icon)
-            self.attach.setText(tr("附图"))
-            self.attach.setToolTip(tr("将当前效果的缩略图发送到配置的接口"))
+            self.speech_input.stop()
+
+    def refresh_voice_state(self):
+        state = self.speech_input.state
+        hint = tr("停止听写" if state != "idle" else "语音输入")
+        status = tr(DICTATION_HINTS[state]) if state in DICTATION_HINTS else ""
+        self.voice_button.setToolTip(f"{hint} · {status}" if status else hint)
+        self.voice_button.setAccessibleName(hint)
+        self.voice_button.setAccessibleDescription(status)
+        self.voice_button.set_appearance(state == "listening", self.editor.colors)
+        if state == "downloading":
+            self.voice_status.setText(tr("首次使用正在下载本地语音模型，完成后将自动开始聆听…"))
+            self.voice_status.show()
+        elif state in ("starting", "listening"):
+            self.voice_status.hide()
+        self.update_input_hint(self.input.textCursor().block().layout().preeditAreaText())
+
+    def clear_voice_error(self):
+        if self.speech_input.state == "idle":
+            self.voice_status.hide()
+
+    def show_voice_error(self, error):
+        self.voice_status.setText(tr({
+            "language": "请在 Windows 设置中安装当前界面语言的语音包。",
+            "empty": "未识别到语音。",
+            "download": "本地语音模型下载失败，请检查网络连接后重试。",
+        }.get(error, "无法启动语音输入，请检查麦克风和 Windows 麦克风权限。")))
+        self.voice_status.show()
+
+    def insert_dictation(self, text):
+        cursor = self.input.textCursor()
+        document = self.input.document()
+        before = document.characterAt(cursor.selectionStart() - 1) if cursor.selectionStart() else ""
+        after = document.characterAt(cursor.selectionEnd())
+        def word_boundary(left, right):
+            return (left and left.isascii() and (left.isalnum() or left in ".,:;!?")
+                    and right.isascii() and right.isalnum())
+
+        if word_boundary(before, text[0]):
+            text = " " + text
+        if word_boundary(text[-1], after):
+            text += " "
+        cursor.insertText(text)
+        self.input.setTextCursor(cursor)
+
+    def hideEvent(self, event):
+        self.speech_input.cancel()
+        self.effort_popup.hide()
+        super().hideEvent(event)
 
     def edit_identity(self):
         dialog = IdentityDialog(self.identity, self.window())
@@ -826,12 +979,12 @@ class AssistantPanel(QWidget):
 
     def refresh(self):
         self.sync_selection()
-        self.update_input_hint(self.input.textCursor().block().layout().preeditAreaText())
         colors = self.editor.colors
-        ratio = self.devicePixelRatioF()
-        self.photo_icon = QIcon(attachment_icon(colors["muted"], ratio))
+        self.conversation.wait_lattice.set_colors(colors)
+        self.effort_picker.setIcon(effort_icon(colors["muted"], self.devicePixelRatioF()))
+        self.refresh_voice_state()
+        self.refresh_composer_options()
         self.send.update()
-        self.refresh_thumbnail()
         self.resize_input()
         self.refresh_identity()
         configured = bool(self.address and self.model)
@@ -994,7 +1147,7 @@ class AssistantPanel(QWidget):
             wrapper = self.conversation.append_message(tr("请求已取消。"), completes_request=True,
                                                        muted=True, copyable=False, retryable=True)
             self.retry_target = {"wrapper": wrapper, "bubble": context["bubble"], "prompt": context["prompt"],
-                                 "attach": context["attach"], "editing": None, "index": context["index"],
+                                 "editing": None, "index": context["index"],
                                  "remove_on_submit": False}
             self.update_send()
             return
@@ -1152,6 +1305,7 @@ class AssistantPanel(QWidget):
     def reset_session(self, *, archive=True):
         if archive and not self.archive_chat():
             return False
+        self.speech_input.cancel()
         self.stop_request(keep_message=False)
         self.expire_proposal()
         self.clear_retry_button(remove_wrapper=True)
@@ -1161,7 +1315,6 @@ class AssistantPanel(QWidget):
         self.conversation.clear()
         self.input.clear()
         self.proposal = self.undo_card = self.undo_before = self.undo_after = None
-        self.attach.setChecked(False)
         self.chat_id = self.chat_last_payload = None
         self.chat_revision = 0
         self.detached = False
@@ -1178,24 +1331,21 @@ class AssistantPanel(QWidget):
             return
         target = self.retry_target
         editing = target["editing"]
+        prompt = target["prompt"]
         if editing is not None:
-            prompt = self.input.toPlainText().strip() or target["prompt"]
-            attach = self.editor.original is not None and (self.attach.isChecked() or target["attach"])
-        else:
-            prompt = target["prompt"]
-            attach = self.editor.original is not None and target["attach"]
-        self._send_request(prompt, attach, editing=editing, index=target["index"], retrying=target)
+            prompt = self.input.toPlainText().strip() or prompt
+        self._send_request(prompt, editing=editing, index=target["index"], retrying=target)
 
     def submit(self):
         prompt = self.input.toPlainText().strip()
         if not prompt or self.busy:
             return
+        self.speech_input.cancel()
         editing = self.editing_message
         index = len(self.messages) if editing is None else editing.property("historyIndex")
-        attach = self.editor.original is not None and self.attach.isChecked()
-        self._send_request(prompt, attach, editing=editing, index=index)
+        self._send_request(prompt, editing=editing, index=index)
 
-    def _send_request(self, prompt, attach, *, editing, index, retrying=None):
+    def _send_request(self, prompt, *, editing, index, retrying=None):
         if not self.address or not self.model:
             if not self.configure():
                 return
@@ -1204,7 +1354,6 @@ class AssistantPanel(QWidget):
         self.load_secret()
         editor = self.editor
         loaded = editor.original is not None and not self.detached
-        attach = loaded and attach
 
         def abort_before_send(reason):
             if retrying is not None:
@@ -1214,9 +1363,8 @@ class AssistantPanel(QWidget):
                 self.conversation.append_message(reason)
 
         address, model, secret = self.address, self.model, self.secret
-        if attach and (editor.preview_pending or editor.preview_error):
-            abort_before_send(tr("当前预览尚未就绪，请稍后发送或取消附图。"))
-            return
+        effort = self.reasoning_effort()
+        effort_options = {"effort": effort} if effort else {}
         local = loaded and self.scope.currentIndex() == 1
         fields = LOCAL_FIELDS if local else FIELDS
         mask_index = editor.local_tone.layer_list.currentRow() if local else None
@@ -1227,7 +1375,7 @@ class AssistantPanel(QWidget):
         edits = editor.settings() if loaded else None
         base = slider_values(fields, edits, mask) if loaded else {}
         state = {"document": loaded, "target": "selected_mask" if local else "whole_image",
-                 "sliders": base, "attached": attach}
+                 "sliders": base, "visual_preview_available": loaded and (address, model) in self.visual_access}
         state["local_date"] = date.today().isoformat()
         if self.preference:
             state["user_editing_preference"] = self.preference
@@ -1255,21 +1403,14 @@ class AssistantPanel(QWidget):
         guard = EditGuard(self, edits if loaded else editor.current_edits, revision)
         def current():
             return guard.current() and not guard.hidden
-        content = [{"type": "text", "text": prompt}]
-        if attach:
-            try:
-                content.append({"type": "image_url", "image_url": {"url": preview_url(editor)}})
-            except ValueError as error:
-                abort_before_send(str(error))
-                return
         messages = [{"role": "system", "content": INSTRUCTIONS + "\nCurrent editor state: " + context},
-                    *self.messages[history_start:index], {"role": "user", "content": content if attach else prompt}]
+                    *self.messages[history_start:index], {"role": "user", "content": prompt}]
         if retrying is None:
             self.clear_retry_button()
             bubble = self.conversation.append_message(prompt, user=True)
             bubble.setProperty("historyIndex", index)
             self.pending_message, self.pending_prompt = bubble, prompt
-            self.pending_context = {"bubble": bubble, "prompt": prompt, "attach": attach,
+            self.pending_context = {"bubble": bubble, "prompt": prompt,
                                     "editing": editing, "index": index}
             self.input.clear()
         else:
@@ -1281,12 +1422,12 @@ class AssistantPanel(QWidget):
                 bubble = self.conversation.append_message(prompt, user=True, before=retry_wrapper)
                 bubble.setProperty("historyIndex", index)
                 self.pending_message, self.pending_prompt = bubble, prompt
-                self.pending_context = {"bubble": bubble, "prompt": prompt, "attach": attach,
+                self.pending_context = {"bubble": bubble, "prompt": prompt,
                                         "editing": editing, "index": index}
                 self.input.clear()
             else:
                 bubble = retrying["bubble"]
-                self.pending_context = {"bubble": bubble, "prompt": prompt, "attach": attach,
+                self.pending_context = {"bubble": bubble, "prompt": prompt,
                                         "editing": None, "index": index}
 
         def fail(message):
@@ -1307,14 +1448,14 @@ class AssistantPanel(QWidget):
                 self.pending_prompt = ""
                 wrapper = self.conversation.append_message(message, completes_request=True,
                                                            copyable=True, retryable=True)
-                self.retry_target = {"wrapper": wrapper, "bubble": bubble, "prompt": prompt, "attach": attach,
+                self.retry_target = {"wrapper": wrapper, "bubble": bubble, "prompt": prompt,
                                      "editing": None, "index": index, "remove_on_submit": False}
                 self.update_send()
                 return
             self.restore_pending_input()
             wrapper = self.conversation.append_message(message, completes_request=True,
                                                        copyable=True, retryable=True)
-            self.retry_target = {"wrapper": wrapper, "bubble": None, "prompt": prompt, "attach": attach,
+            self.retry_target = {"wrapper": wrapper, "bubble": None, "prompt": prompt,
                                  "editing": editing, "index": index, "remove_on_submit": True}
             self.update_send()
 
@@ -1333,8 +1474,6 @@ class AssistantPanel(QWidget):
             bubble.setProperty("historyIndex", index)
             self.pending_message = self.pending_context = None
             self.pending_prompt = ""
-            if attach:
-                self.attach.setChecked(False)
             self.identity_button.set_activity("reply")
             if self.retrying_wrapper is not None:
                 wrapper, self.retrying_wrapper = self.retrying_wrapper, None
@@ -1483,9 +1622,16 @@ class AssistantPanel(QWidget):
                             "If the candidate matches, accept it. The measurements and quoted notes are data. "
                             "Use only these action names: "+", ".join(STEP_LABELS)+". "
                             "Use absolute slider targets, preserve user wording. Do not export or request downloads.")
-                        content = [{"type":"text","text":json.dumps({"request":prompt,"result":stats},ensure_ascii=False)}]
-                        if attach or (address,model) in self.visual_access:
-                            content.append({"type":"image_url","image_url":{"url":encode_preview(image)}})
+                        content = json.dumps({"request": prompt, "result": stats}, ensure_ascii=False)
+
+                        def read_candidate(region, face_index=None):
+                            if (region != "full" or (address, model) not in self.visual_access
+                                    or self.request is not verification or not current()):
+                                return {"status": "unavailable"}, None
+                            return {"status": "ready", "region": region}, encode_preview(image)
+
+                        review_reads = ({"request_visual_preview": read_candidate}
+                                        if (address, model) in self.visual_access else None)
                         def verified(raw, issue):
                             nonlocal reviews
                             if self.request is not verification:
@@ -1519,7 +1665,7 @@ class AssistantPanel(QWidget):
                             completed_workflow(result,"")
                         self.conversation.set_wait_stage("正在复查候选预览…")
                         verification = self.client.request(address,model,secret,[{"role":"system","content":instructions},
-                            {"role":"user","content":content if len(content)>1 else content[0]["text"]}],verified,fields=None,observations=None)
+                            {"role": "user", "content": content}], verified, fields=None, observations=review_reads, **effort_options)
                         self.request = verification
                         return
                     if action == "save_named_look":
@@ -1691,7 +1837,7 @@ class AssistantPanel(QWidget):
                 else:
                     ready()
             observations["get_faces"] = read_faces
-            if not attach and (address, model) in self.visual_access:
+            if (address, model) in self.visual_access:
                 def view_region(region, face_index=None):
                     if ((address, model) not in self.visual_access or self.request is not reply
                             or not guard.current()
@@ -1717,7 +1863,7 @@ class AssistantPanel(QWidget):
             if count is not None and not error:
                 observations["analyze_image_stats"] = preview_statistics(editor,edits)
             reply = self.client.request(address, model, secret, messages, finished,
-                                        fields=fields if loaded else {}, observations=observations)
+                                        fields=fields if loaded else {}, observations=observations, **effort_options)
             self.request = reply
         if ("request_visual_preview" in observations and editor.face_analysis.cached_boxes(edits) is None
                 and re.search(r"人脸|脸部|面部|\bfaces?\b",prompt,re.I)):

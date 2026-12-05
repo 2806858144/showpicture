@@ -1,4 +1,4 @@
-React Bits SquishSwitch
+React Bits SquishSwitch, LatticeLoader and PromptBar (effort slider and composer sparks)
 https://github.com/DavidHDev/react-bits/blob/main/LICENSE.md
 
 MIT + Commons Clause License Condition v1.0

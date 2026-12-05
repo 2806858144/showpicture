@@ -4,12 +4,12 @@ from threading import Lock
 import cv2
 import numpy as np
 
-from cutout.matte import CutoutSettings, apply_background, apply_matte, decode_matte
-from dehaze.dark_channel import remove_haze
+from cutout.matte import CutoutSettings, apply_background, apply_matte, apply_matte_cropped, decode_matte
+from dehaze.dark_channel import blend_haze, dehaze_full, remove_haze
 from detail.filters import apply_detail, reduce_noise
 from detail.repair import RepairStroke, repair_spots
 from fileio.images import rgb_on_white
-from filters.presets import FACE_PRESETS, FilterSettings, apply_image_filter
+from filters.presets import FACE_PRESETS, IMAGE_PRESETS, FilterSettings, apply_image_filter
 from geometry.operations import (
     Corrections, correct_geometry, crop_bounds, crop_to_box, inverse_perspective, preview_size, resize_for_preview,
     rotate_image, rotate_right_angles, rotated_size, rotation_matrix,
@@ -320,67 +320,141 @@ class SourcePreparation:
             return repaired
 
 
+def _prepare_base_frame(
+    original: np.ndarray, edits: EditSettings, preview: bool, cache: PreviewCache | None,
+) -> tuple[np.ndarray, float]:
+    """旋转 90°、裁剪并缩放到预览尺寸；无修复笔迹的预览态延后抠图合成，避免大图 RGBA 往返缩放。"""
+    deferred_matte = preview and bool(edits.cutout.matte_png) and not edits.repair_strokes
+    base_key = (edits.rotation, edits.crop, edits.repair_strokes, () if deferred_matte else edits.cutout.matte_key())
+    base = None
+    scale = 1.0
+    if cache is not None:
+        base, scale = cache.reuse_base(base_key)
+    if base is None:
+        if deferred_matte:
+            source = original
+        elif cache is None:
+            source = _repair_source(original, edits)
+        else:
+            if cache.source_cache is None:
+                cache.source_cache = SourcePreparation(original)
+            source = cache.source_cache.prepare(edits)
+        cropped = crop_to_box(rotate_right_angles(source, edits.rotation), edits.crop)
+        max_edge = max(cropped.shape[:2])
+        base = resize_for_preview(cropped) if preview else cropped
+        scale = max(base.shape[:2]) / max_edge
+        if cache is not None:
+            cache.remember_base(base_key, base, scale)
+    if deferred_matte:
+        base = apply_matte_cropped(base, *edits.cutout.matte_key(), rotation=edits.rotation, crop=edits.crop)
+    return base, scale
+
+
 def _prepare_image(
     original: np.ndarray, edits: EditSettings, preview: bool, cache: PreviewCache | None,
 ) -> tuple[np.ndarray, float]:
-    composed = denoised = dehazed = None
+    composed = denoised = dehazed_full = None
     scale = 1.0
     if cache is not None:
         if cache.original is not original or cache.preview != preview:
             raise ValueError("预览缓存与当前图片或分辨率不匹配。")
         geometry = (edits.rotation, edits.crop, edits.geometry, edits.repair_strokes, edits.cutout.matte_key())
-        key = (geometry, edits.denoise, edits.dehaze)
-        (composed, denoised, dehazed), scale = cache.reuse(key)
-    if dehazed is not None:
-        return dehazed, scale
+        key = (geometry, edits.denoise)
+        (composed, denoised, dehazed_full), scale = cache.reuse(key)
     if denoised is None:
         if composed is None:
-            if cache is None:
-                repaired = _repair_source(original, edits)
-            else:
-                if cache.source_cache is None:
-                    cache.source_cache = SourcePreparation(original)
-                repaired = cache.source_cache.prepare(edits)
-            composed, scale = _compose_image(repaired, edits, preview)
+            base, scale = _prepare_base_frame(original, edits, preview, cache)
+            composed = correct_geometry(base, edits.geometry)
         denoised = _apply_rgb(composed, reduce_noise, edits.denoise, scale, extend=bool(edits.denoise))
-    dehazed = _apply_rgb(denoised, remove_haze, edits.dehaze, extend=bool(edits.dehaze and not edits.denoise))
+    if edits.dehaze:
+        if dehazed_full is None:
+            dehazed_full = _apply_rgb(denoised, dehaze_full, extend=not edits.denoise)
+        result = _merge_rgb(denoised, _rgb(denoised), blend_haze(_rgb(denoised), _rgb(dehazed_full), edits.dehaze))
+    else:
+        result = denoised
     if cache is not None:
-        cache.remember((composed, denoised, dehazed), scale)
-    return dehazed, scale
+        cache.remember((composed, denoised, dehazed_full), scale)
+    return result, scale
+
+
+def _apply_cached_image_filter(
+    colors: np.ndarray, edits: EditSettings, cache: PreviewCache | None,
+) -> np.ndarray:
+    preset = IMAGE_PRESETS.get(edits.image_filter.preset_id)
+    if preset is None or not edits.image_filter.strength:
+        if cache is not None:
+            cache.clear_filter()
+        return colors
+    if cache is None:
+        return apply_image_filter(colors, edits.image_filter)
+    filter_key = (
+        edits.rotation, edits.crop, edits.geometry, edits.repair_strokes, edits.cutout.matte_key(),
+        edits.denoise, edits.dehaze, bool(edits.smooth or edits.sharpen), edits.tone, edits.image_filter.preset_id,
+    )
+    filtered = cache.filter_full(filter_key, lambda: apply_tone(colors, preset.tone))
+    if edits.image_filter.strength >= 100:
+        return filtered
+    alpha = edits.image_filter.strength / 100
+    return cv2.addWeighted(colors, 1 - alpha, filtered, alpha, 0)
 
 
 def render_image(
     original: np.ndarray, edits: EditSettings, *, preview: bool, include_overlays: bool = True,
     face_analysis: FaceAnalysis | None = None, preview_cache: PreviewCache | None = None,
 ) -> tuple[np.ndarray, int]:
-    image, scale = _prepare_image(original, edits, preview, preview_cache)
-    rgb = _rgb(image)
-    alpha_key = edits.rotation, edits.crop, edits.geometry, edits.cutout.matte_key()
-    colors = _extend_colors(image, rgb, preview_cache, alpha_key) if edits.smooth or edits.sharpen else rgb
-    colors = apply_tone(colors, edits.tone)
-    colors = apply_image_filter(colors, edits.image_filter)
-    colors = apply_detail(colors, edits.smooth, edits.sharpen, scale)
-    image = _merge_rgb(image, rgb, colors)
-    image = rotate_image(image, edits.rotation_angle, crop_corners=edits.crop_rotation_corners)
-    face_count = 0
-    rgb = _rgb(image)
-    colors = rgb
-    if edits.beauty or edits.uses_face_filter():
-        if face_analysis is None:
-            face_analysis = FaceAnalysis(original)
-        height, width = image.shape[:2]
-        faces = face_analysis.for_frame(edits, width, height)
-        if len(faces):
-            rotated = edits.rotation_angle % 360 != 0
-            key = (alpha_key, edits.rotation_angle, edits.crop_rotation_corners) if rotated else alpha_key
-            colors = _extend_colors(image, rgb, preview_cache, key, rotated=rotated)
-        colors, face_count = beautify_faces(colors, edits.beauty, faces, face_filter=edits.face_filter)
+    local_key = None
+    cached_local = None
+    if edits.local_masks and preview_cache is not None:
+        if preview_cache.original is not original or preview_cache.preview != preview:
+            raise ValueError("预览缓存与当前图片或分辨率不匹配。")
+        local_key = (
+            edits.rotation, edits.crop, edits.geometry, edits.rotation_angle, edits.crop_rotation_corners,
+            edits.repair_strokes, edits.cutout.matte_key(), edits.denoise, edits.dehaze,
+            edits.tone, edits.image_filter, edits.smooth, edits.sharpen, edits.beauty, edits.face_filter,
+        )
+        cached_local = preview_cache.reuse_pre_local(local_key)
+    elif preview_cache is not None:
+        preview_cache.clear_pre_local()
+
+    if cached_local is not None:
+        image, face_count = cached_local
+        rgb = _rgb(image)
+        colors = rgb
+    else:
+        image, scale = _prepare_image(original, edits, preview, preview_cache)
+        rgb = _rgb(image)
+        alpha_key = edits.rotation, edits.crop, edits.geometry, edits.cutout.matte_key()
+        colors = _extend_colors(image, rgb, preview_cache, alpha_key) if edits.smooth or edits.sharpen else rgb
+        colors = apply_tone(colors, edits.tone)
+        colors = _apply_cached_image_filter(colors, edits, preview_cache)
+        colors = apply_detail(colors, edits.smooth, edits.sharpen, scale)
+        image = _merge_rgb(image, rgb, colors)
+        image = rotate_image(image, edits.rotation_angle, crop_corners=edits.crop_rotation_corners)
+        face_count = 0
+        rgb = _rgb(image)
+        colors = rgb
+        if edits.beauty or edits.uses_face_filter():
+            if face_analysis is None:
+                face_analysis = FaceAnalysis(original)
+            height, width = image.shape[:2]
+            faces = face_analysis.for_frame(edits, width, height)
+            if len(faces):
+                rotated = edits.rotation_angle % 360 != 0
+                key = (alpha_key, edits.rotation_angle, edits.crop_rotation_corners) if rotated else alpha_key
+                colors = _extend_colors(image, rgb, preview_cache, key, rotated=rotated)
+            colors, face_count = beautify_faces(colors, edits.beauty, faces, face_filter=edits.face_filter)
+        image = _merge_rgb(image, rgb, colors)
+        if edits.local_masks and preview_cache is not None:
+            preview_cache.remember_pre_local(local_key, image, face_count)
+            rgb = _rgb(image)
+            colors = rgb
+
     if edits.local_masks:
         height, width = original.shape[:2]
         colors = apply_local_tone(colors, edits.local_masks, output_size(width, height, edits),
                                  project_subject=lambda m, w, h: project_subject_mask(
                                      m, (width, height), edits, w, h, preview=preview))
-    image = _merge_rgb(image, rgb, colors)
+        image = _merge_rgb(image, rgb, colors)
     image = apply_background(image, edits.cutout.color)
     if include_overlays:
         image = add_overlays(image, *edits.texts)

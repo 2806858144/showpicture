@@ -19,9 +19,8 @@ def guided_filter(guide: np.ndarray, values: np.ndarray, radius: int) -> np.ndar
     return cv2.boxFilter(slope, -1, size) * guide + cv2.boxFilter(intercept, -1, size)
 
 
-def remove_haze(image: np.ndarray, strength: int) -> np.ndarray:
-    if not strength:
-        return image
+def dehaze_full(image: np.ndarray) -> np.ndarray:
+    """计算满强度（100%）去雾结果，便于缓存后按强度线性混合。"""
     sample = resize_for_preview(image, 1000).astype(np.float32) / 255
     patch_radius = max(1, round(max(sample.shape[:2]) * 0.007))
     patch = patch_radius * 2 + 1
@@ -39,6 +38,22 @@ def remove_haze(image: np.ndarray, strength: int) -> np.ndarray:
     transmission = np.clip(transmission, 0.18, 1)[..., None]
     original = image.astype(np.float32) / 255
     restored = (original - atmosphere) / transmission + atmosphere
+    np.clip(restored, 0, 1, out=restored)
+    restored *= 255.0
+    np.rint(restored, out=restored)
+    return restored.astype(np.uint8)
+
+
+def blend_haze(image: np.ndarray, restored: np.ndarray, strength: int) -> np.ndarray:
+    if not strength:
+        return image
+    if strength >= 100:
+        return restored
     blend = strength / 100
-    result = original * (1 - blend) + np.clip(restored, 0, 1) * blend
-    return np.rint(result * 255).astype(np.uint8)
+    return cv2.addWeighted(image, 1 - blend, restored, blend, 0)
+
+
+def remove_haze(image: np.ndarray, strength: int) -> np.ndarray:
+    if not strength:
+        return image
+    return blend_haze(image, dehaze_full(image), strength)

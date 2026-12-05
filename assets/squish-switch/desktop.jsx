@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import SquishSwitch from './SquishSwitch';
+import LatticeLoader from './LatticeLoader';
+import EffortSlider from './EffortSlider';
+import ComposerSparks from './ComposerSparks';
+import DictationWave from './DictationWave';
 import './desktop.css';
 
 function Switch({ state, label, ariaLabel, checked, enabled, onChange }) {
@@ -23,7 +27,7 @@ function Switch({ state, label, ariaLabel, checked, enabled, onChange }) {
   );
 }
 
-function DesktopSwitch({ bridge }) {
+function DesktopComponent({ bridge }) {
   const [state, setState] = useState(bridge.state);
 
   useEffect(() => {
@@ -32,6 +36,39 @@ function DesktopSwitch({ bridge }) {
     update();
     return () => bridge.stateChanged.disconnect(update);
   }, [bridge]);
+
+  if (state.kind === 'composer-sparks') {
+    return state.visible ? <ComposerSparks color={state.color} changes={state.changes}
+      reduceMotion={state.reduceMotion || window.matchMedia('(prefers-reduced-motion: reduce)').matches} /> : null;
+  }
+
+  if (state.kind === 'dictation-wave') {
+    return state.visible ? <DictationWave color={state.color} reduceMotion={state.reduceMotion} /> : null;
+  }
+
+  if (state.kind === 'effort') {
+    return state.visible ? <EffortSlider state={state} onClose={() => bridge.requestClose()}
+      onChange={value => {
+        setState(current => ({ ...current, value }));
+        bridge.requestEffort(value);
+      }} /> : null;
+  }
+
+  if (state.kind === 'waiting') {
+    return state.visible ? (
+      <div className="waiting-lattice" style={{ backgroundColor: state.surface }}>
+        <LatticeLoader
+          ariaLabel={state.label}
+          label=""
+          pattern="orbit"
+          cellSize={5}
+          color={state.color}
+          className={state.reduceMotion ? 'waiting-lattice-still' : undefined}
+          showTimer={false}
+        />
+      </div>
+    ) : null;
+  }
 
   const appearance = { color: state.textColor, '--focus-color': state.focusColor };
   const changeChecked = checked => {
@@ -65,5 +102,5 @@ function DesktopSwitch({ bridge }) {
 }
 
 new window.QWebChannel(window.qt.webChannelTransport, channel => {
-  createRoot(document.getElementById('root')).render(<DesktopSwitch bridge={channel.objects.switchState} />);
+  createRoot(document.getElementById('root')).render(<DesktopComponent bridge={channel.objects.componentState} />);
 });

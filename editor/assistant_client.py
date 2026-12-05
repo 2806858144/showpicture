@@ -10,6 +10,7 @@ from .i18n import tr
 from .assistant_color import BANDS, IMAGE_PRESETS, LOOKS, color_schema, valid_color_recipe, valid_comparison
 from .assistant_workflows import RATIOS, composition_schema, valid_composition
 from .assistant_export import export_schema, valid_export
+from .assistant_anthropic import MessagesStream, completion_message, messages_payload
 from .assistant_stream import CompletionStream
 from .assistant_sequence import POSITIONS, STEP_LABELS
 from filters.presets import FACE_PRESETS
@@ -31,11 +32,11 @@ more strongly for muted colors than for already vivid colors.
 beauty is facial skin smoothing, an absolute integer from 0 (off) to 100. It applies only to
 detected faces in the whole-image scope. For light, natural smoothing start around 15-25.
 For a follow-up like "轻一点" after smoothing, lower beauty from its current value.
-Return a beauty plan even without an attached preview: the editor checks for faces locally.
+Return a beauty plan even without a visual preview: the editor checks for faces locally.
 Use apply only for an explicit edit request or direct follow-up adjusting a previous edit.
 Use suggest for requests for parameters or ambiguous aesthetic goals. For advice use chat and {}.
 Use only the available slider keys. Explain unsupported operations. Current slider values in the
-latest turn override past messages. Without an attached preview never claim to see the image.
+latest turn override past messages. If visual details matter, request the available visual preview tool before answering. Without a preview, do not claim to see the image.
 If request_visual_preview is offered, use it only when pixels are needed. A delivered tool preview
 can be used as visual evidence. image_statistics contains whole-frame preview samples before text;
 null face boxes means unavailable, an empty array means zero detected. An RGB mean alone cannot
@@ -67,7 +68,7 @@ use action "background" and changes {"color":"#RRGGBB"} or {"color":"transparent
 For restoring the original background, use {"color":"original"}.
 For example white is #FFFFFF and light blue is #ADD8E6. A cutout alone means transparent.
 Use this action only with a document in whole_image scope. For advice or an unclear color ask
-or explain using chat. Background processing runs locally and does not require an attached image.
+or explain using chat. Background processing runs locally and does not require a visual preview.
 Do not claim completion. The editor reports the actual outcome."""
 
 INSTRUCTIONS += """
@@ -128,17 +129,43 @@ def http_host_kind(host):
     return None
 
 
-def endpoint(address):
+def api_format(address):
+    url = QUrl(address.strip())
+    path = url.path().rstrip("/")
+    if path.endswith("/chat/completions"):
+        return "openai"
+    if path.endswith("/messages") or url.host().lower() == "api.anthropic.com":
+        return "anthropic"
+    return "openai"
+
+
+REASONING_EFFORTS = ("", "low", "medium", "high", "xhigh")
+
+
+def effort_levels(address):
+    if api_format(address) == "anthropic":
+        return (*REASONING_EFFORTS, "max")
+    if QUrl(address).host().lower() == "api.anthropic.com":
+        return ("",)
+    return REASONING_EFFORTS
+
+
+def endpoint(address, protocol="auto"):
     scheme, host, _ = endpoint_origin(address)
     if scheme == "http" and http_host_kind(host) is None:
         raise ValueError(tr("远程接口需要 HTTPS，HTTP 仅支持本机和局域网 IP。"))
     url = QUrl(address.strip())
     path = url.path(QUrl.ComponentFormattingOption.FullyEncoded).rstrip("/")
-    if not path.endswith("/chat/completions"):
-        path += "/chat/completions"
-    url.setPath(path, QUrl.ParsingMode.StrictMode)
+    protocol = api_format(address) if protocol == "auto" else protocol
+    suffix = "/messages" if protocol == "anthropic" else "/chat/completions"
+    for existing in ("/chat/completions", "/messages"):
+        if path.endswith(existing):
+            path = path.removesuffix(existing)
+            break
+    if not path and protocol == "anthropic":
+        path = "/v1"
+    url.setPath(path + suffix, QUrl.ParsingMode.StrictMode)
     return url.toString(QUrl.ComponentFormattingOption.FullyEncoded)
-
 
 INSTRUCTIONS += """
 For multi-step requests use edit_sequence with changes.steps, each {action,changes}; keep the requested order.
@@ -188,7 +215,7 @@ READ_TOOLS = {
     "get_preview_brightness": "Read the whole-image brightness measurements at the start of this turn.",
     "get_edit_state": "Read the current document's edit summary at the start of this turn.",
     "analyze_image_stats": "Read local RGB, saturation, transparency and available face measurements.",
-    "request_visual_preview": "Inspect an authorized full image or face/selected-mask bounding rectangle.",
+    "request_visual_preview": "Request the authorized preview only when the question or edit needs visual evidence. Choose the smallest region that answers it.",
 }
 COLOR_PATTERN = r"^(original|transparent|#[0-9A-Fa-f]{6})$"
 
@@ -483,11 +510,16 @@ class AssistantClient(QObject):
         self.legacy_models = set()
         self.no_stream = set()
 
-    def request(self, address, model, secret, messages, callback, *, fields=None, observations=None):
+    def request(self, address, model, secret, messages, callback, *, fields=None, observations=None, effort=""):
         pending = PendingRequest()
+        anthropic = api_format(address) == "anthropic"
+        if effort not in effort_levels(address):
+            raise ValueError("Invalid reasoning effort")
         key = (address, model)
 
         remaining_reads = dict(observations or {})
+        can_use_tools = fields is not None or bool(remaining_reads)
+        read_only_names = tuple(remaining_reads) if fields is None else ()
 
         def legacy():
             face_reader = remaining_reads.get("get_faces")
@@ -507,27 +539,35 @@ class AssistantClient(QObject):
             face_reader(ready)
 
         def send(use_tools, followup=None):
-            pending.used_fallback = fields is not None and not use_tools
+            pending.used_fallback = can_use_tools and not use_tools
             body = {"model": model, "messages": messages if followup is None else followup}
-            if fields is not None and key not in self.no_stream:
+            if effort:
+                if anthropic:
+                    body["thinking"] = {"type": "adaptive"}
+                    body["output_config"] = {"effort": effort}
+                else:
+                    body["reasoning_effort"] = effort
+            if can_use_tools and key not in self.no_stream:
                 body["stream"] = True
             if use_tools:
                 instruction = ("You may first call the read-only functions for measurements or edit state. "
                                "Then use exactly one of the supplied functions for your answer. Translate the "
                                "action rules below to the corresponding function. Use reply_to_user for chat. "
                                "If replying without a function, use the JSON format described below.\n")
+                if fields is None:
+                    instruction = ("Use the read-only tools only when the requested review needs them. "
+                                   "Then reply in the requested format without calling another tool.")
                 if followup is None:
                     body["messages"] = [{**messages[0], "content": instruction + messages[0]["content"]}, *messages[1:]]
-                body["tools"] = editing_tools(fields)
-                if remaining_reads:
-                    for name in remaining_reads:
-                        params = {"type": "object", "properties": {}, "additionalProperties": False}
-                        if name == "request_visual_preview":
-                            params.update(required=["region"], properties={"region": {
-                                "type": "string", "enum": ["full", "face", "mask"]},
-                                "face_index":{"type":"integer","minimum":1,"description":"Face from left, starting at one."}})
-                        body["tools"].append({"type": "function", "function": {
-                            "name": name, "description": READ_TOOLS[name], "parameters": params}})
+                body["tools"] = editing_tools(fields) if fields is not None else []
+                for name in read_only_names or remaining_reads:
+                    params = {"type": "object", "properties": {}, "additionalProperties": False}
+                    if name == "request_visual_preview":
+                        params.update(required=["region"], properties={"region": {
+                            "type": "string", "enum": ["full", "face", "mask"]},
+                            "face_index":{"type":"integer","minimum":1,"description":"Face from left, starting at one."}})
+                    body["tools"].append({"type": "function", "function": {
+                        "name": name, "description": READ_TOOLS[name], "parameters": params}})
 
             def completed(reply, status, timed_out, data):
                 if (body.get("stream") and status in (400,422,501) and not timed_out
@@ -577,12 +617,13 @@ class AssistantClient(QObject):
                 else:
                     callback(content, error)
 
-            pending.reply = self.post(address, secret, body, completed)
+            wire = messages_payload(body) if anthropic else body
+            pending.reply = self.post(address, secret, wire, completed)
 
-        if fields is not None and key in self.legacy_models:
+        if can_use_tools and key in self.legacy_models:
             legacy()
         else:
-            send(fields is not None)
+            send(can_use_tools)
         return pending
 
     def post(self, address, secret, payload, callback):
@@ -590,11 +631,17 @@ class AssistantClient(QObject):
         request.setAttribute(QNetworkRequest.Attribute.RedirectPolicyAttribute,
                              QNetworkRequest.RedirectPolicy.ManualRedirectPolicy)
         request.setHeader(QNetworkRequest.KnownHeaders.ContentTypeHeader, "application/json")
-        if secret:
+        anthropic = api_format(address) == "anthropic"
+        if anthropic:
+            request.setRawHeader(b"anthropic-version", b"2023-06-01")
+            if secret:
+                request.setRawHeader(b"x-api-key", secret.encode())
+        elif secret:
             request.setRawHeader(b"Authorization", ("Bearer " + secret).encode())
         body = json.dumps(payload, ensure_ascii=False).encode()
         reply = self.network.post(request, QByteArray(body))
-        deadline = QTimer(reply, singleShot=True, interval=self.TIMEOUT_MS)
+        timeout = max(self.TIMEOUT_MS, 180_000) if "thinking" in payload or "reasoning_effort" in payload else self.TIMEOUT_MS
+        deadline = QTimer(reply, singleShot=True, interval=timeout)
         timed_out = False
 
         def abort_for_timeout():
@@ -604,7 +651,7 @@ class AssistantClient(QObject):
 
         deadline.timeout.connect(abort_for_timeout)
         deadline.start()
-        stream = CompletionStream()
+        stream = MessagesStream() if anthropic else CompletionStream()
 
         def streaming():
             return str(reply.header(QNetworkRequest.KnownHeaders.ContentTypeHeader) or "").lower().startswith("text/event-stream")
@@ -639,7 +686,8 @@ class AssistantClient(QObject):
             data = json.loads(raw)
         except (ValueError, RecursionError):
             data = None
-        if reply.error() != QNetworkReply.NetworkError.NoError or status != 200:
+        stream_error = isinstance(data, dict) and data.get("type") == "error"
+        if reply.error() != QNetworkReply.NetworkError.NoError or status != 200 or stream_error:
             if not status:
                 return None, tr("无法连接接口：{reason}", reason=reply.errorString())
             error = data.get("error") if isinstance(data, dict) else None
@@ -651,15 +699,19 @@ class AssistantClient(QObject):
                                 detail=" ".join(detail.split())[:400])
             return None, tr("请求失败（{reason}）", reason=status)
         try:
-            message = data["choices"][0]["message"]
+            if data.get("type") == "message" and data.get("stop_reason") in ("max_tokens", "refusal"):
+                raise ValueError("Incomplete message")
+            message = completion_message(data) if data.get("type") == "message" else data["choices"][0]["message"]
             if message.get("tool_calls"):
-                if fields is None:
-                    raise ValueError("Unexpected tool call")
                 calls = message["tool_calls"]
                 if observations and calls[0]["function"]["name"] in observations:
                     result = observation_results(calls, observations)
-                else:
+                    if "anthropic_blocks" in message:
+                        result[0]["anthropic_blocks"] = message["anthropic_blocks"]
+                elif fields is not None:
                     result = tool_plan(calls, fields)
+                else:
+                    raise ValueError("Unexpected tool call")
                 if tool_names is not None:
                     tool_names.extend(call["function"]["name"] for call in calls)
                 return result, ""

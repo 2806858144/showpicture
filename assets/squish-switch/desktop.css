@@ -53,3 +53,14 @@ body {
   white-space: normal;
   overflow-wrap: anywhere;
 }
+
+.waiting-lattice {
+  display: grid;
+  height: 100%;
+  place-items: center;
+}
+
+.waiting-lattice-still .lattice-loader__run .lattice-loader__cell:not([data-hole]) {
+  animation: none;
+  opacity: 0.55;
+}

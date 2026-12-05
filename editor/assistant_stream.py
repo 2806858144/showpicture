@@ -3,12 +3,10 @@
 import json
 
 
-class CompletionStream:
+class EventStream:
     def __init__(self):
         self.pending = bytearray()
         self.lines = []
-        self.content = []
-        self.calls = {}
         self.complete = False
         self.invalid = False
         self.chars = 0
@@ -29,6 +27,13 @@ class CompletionStream:
                         self.consume(json.loads(event))
                     except (ValueError, TypeError, KeyError, AttributeError, IndexError):
                         self.invalid = True
+
+
+class CompletionStream(EventStream):
+    def __init__(self):
+        super().__init__()
+        self.content = []
+        self.calls = {}
 
     def consume(self, event):
         if "error" in event:

@@ -59,53 +59,89 @@ def auto_tone(image: np.ndarray, tone: ToneSettings) -> ToneSettings:
 
 def adjust_hsl(image: np.ndarray, settings: ToneSettings) -> np.ndarray:
     hls = cv2.cvtColor(np.ascontiguousarray(image), cv2.COLOR_RGB2HLS)
-    hue = hls[..., 0].copy()
-    # Select color ranges from the input so overlapping adjustments remain independent.
-    chroma_weight = np.minimum(1, hls[..., 2] * 5)
+    has_hsl = any(any(channel) for channel in settings.hsl)
+    if has_hsl:
+        hue = hls[..., 0].copy()
+        # 从原始饱和度计算色度权重，避免重叠色相分区互相影响。
+        chroma_weight = np.minimum(1, hls[..., 2] * 5)
     if settings.vibrance:
         saturation = hls[..., 2]
         saturation *= 1 + (settings.vibrance / 100) * (1 - saturation)
-    hls[..., 2] *= 1 + settings.saturation / 100
+    if settings.saturation:
+        hls[..., 2] *= np.float32(1 + settings.saturation / 100)
 
-    for (center, radius), (shift, saturation, lightness) in zip(HUE_BANDS, settings.hsl):
-        if not (shift or saturation or lightness):
-            continue
-        distance = np.abs((hue - center + 180) % 360 - 180)
-        weight = np.maximum(0, 1 - distance / radius)
-        weight *= chroma_weight
-        hls[..., 0] += weight * shift
-        hls[..., 1] += weight * (lightness / 200)
-        hls[..., 2] *= 1 + weight * (saturation / 100)
-
-    hls[..., 0] %= 360
-    np.clip(hls[..., 1:], 0, 1, out=hls[..., 1:])
+    if has_hsl:
+        for (center, radius), (shift, saturation, lightness) in zip(HUE_BANDS, settings.hsl):
+            if not (shift or saturation or lightness):
+                continue
+            distance = np.abs((hue - center + 180) % 360 - 180)
+            weight = np.maximum(0, 1 - distance / radius)
+            weight *= chroma_weight
+            if shift:
+                hls[..., 0] += weight * shift
+            if lightness:
+                hls[..., 1] += weight * (lightness / 200)
+            if saturation:
+                hls[..., 2] *= 1 + weight * (saturation / 100)
+        hls[..., 0] %= 360
+        np.clip(hls[..., 1:], 0, 1, out=hls[..., 1:])
+    else:
+        np.clip(hls[..., 2], 0, 1, out=hls[..., 2])
     return cv2.cvtColor(hls, cv2.COLOR_HLS2RGB)
 
 
 def _tone_levels(image: np.ndarray, settings: ToneSettings) -> np.ndarray:
-    rgb = image.astype(np.float32) / 255
-    rgb *= 2 ** (settings.exposure / 50)
-    rgb += settings.brightness / 250
-    rgb = (rgb - 0.5) * (2 ** (settings.contrast / 75)) + 0.5
+    rgb = image.astype(np.float32)
+    rgb *= np.float32(1.0 / 255.0)
+    if settings.exposure:
+        rgb *= np.float32(2 ** (settings.exposure / 50))
+    if settings.brightness:
+        rgb += np.float32(settings.brightness / 250)
+    if settings.contrast:
+        rgb -= np.float32(0.5)
+        rgb *= np.float32(2 ** (settings.contrast / 75))
+        rgb += np.float32(0.5)
     if settings.brilliance:
         luminance = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-        luminance = np.clip(luminance, 0, 1)
-        # Lift shadows and pull back highlights with a smooth luminance-dependent offset.
-        offset = 4 * luminance * (1 - luminance) * (0.6 - luminance)
-        rgb += offset[..., None] * (settings.brilliance / 100)
+        np.clip(luminance, 0, 1, out=luminance)
+        # 按亮度平滑提亮阴影并压低高光。
+        offset = luminance * (1 - luminance)
+        offset *= 0.6 - luminance
+        offset *= np.float32(4 * settings.brilliance / 100)
+        rgb += offset[..., None]
 
-    warmth = settings.temperature / 400
-    tint = settings.tint / 500
-    rgb += np.array([warmth + tint, -tint, -warmth + tint], dtype=np.float32)
+    if settings.temperature or settings.tint:
+        warmth = settings.temperature / 400
+        tint = settings.tint / 500
+        rgb += np.array([warmth + tint, -tint, -warmth + tint], dtype=np.float32)
     if settings.shadows or settings.highlights:
-        light = np.clip(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), 0, 1)
-        dark_weight = np.maximum(1 - 2 * light, 0) ** 2
-        bright_weight = np.maximum(2 * light - 1, 0) ** 2
-        rgb += ((settings.shadows * dark_weight + settings.highlights * bright_weight) / 320)[..., None]
+        light = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+        np.clip(light, 0, 1, out=light)
+        adjustment = None
+        if settings.shadows:
+            dark_weight = 1 - 2 * light
+            np.maximum(dark_weight, 0, out=dark_weight)
+            dark_weight *= dark_weight
+            dark_weight *= np.float32(settings.shadows / 320)
+            adjustment = dark_weight
+        if settings.highlights:
+            bright_weight = 2 * light - 1
+            np.maximum(bright_weight, 0, out=bright_weight)
+            bright_weight *= bright_weight
+            bright_weight *= np.float32(settings.highlights / 320)
+            if adjustment is None:
+                adjustment = bright_weight
+            else:
+                adjustment += bright_weight
+        if adjustment is not None:
+            rgb += adjustment[..., None]
     np.clip(rgb, 0, 1, out=rgb)
     if settings.saturation or settings.vibrance or any(any(channel) for channel in settings.hsl):
         rgb = adjust_hsl(rgb, settings)
-    return np.clip(np.rint(rgb * 255), 0, 255).astype(np.uint8)
+    rgb *= np.float32(255.0)
+    np.rint(rgb, out=rgb)
+    np.clip(rgb, 0, 255, out=rgb)
+    return rgb.astype(np.uint8)
 
 
 def _apply_curves(result: np.ndarray, settings: ToneSettings) -> np.ndarray:

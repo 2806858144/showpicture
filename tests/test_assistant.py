@@ -156,6 +156,7 @@ def test_assistant_protocol_over_http(editor, legacy):
         thread.start()
         panel = editor.assistant
         panel.address = f"http://127.0.0.1:{server.server_port}/v1/chat/completions"
+        panel.set_reasoning_effort("" if legacy else "high")
         try:
             for _ in range(2):
                 panel.input.setPlainText("把阴影调到18")
@@ -168,6 +169,8 @@ def test_assistant_protocol_over_http(editor, legacy):
                 editor.undo()
                 assert editor.settings().tone.shadows == 0
             assert ["tools" in body for body in received] == ([True, False, False] if legacy else [True] * 4)
+            assert all(body.get("reasoning_effort") == (None if legacy else "high") for body in received)
+            assert all("thinking" not in body and "output_config" not in body for body in received)
             if not legacy:
                 for request in received[1::2]:
                     state, brightness = request["messages"][-2:]
@@ -179,6 +182,126 @@ def test_assistant_protocol_over_http(editor, legacy):
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_anthropic_messages_effort_and_on_demand_image(editor):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    thinking = {"type": "thinking", "thinking": "Use image evidence.", "signature": "signed-content"}
+    preview = {"type": "tool_use", "id": "preview_1", "name": "request_visual_preview", "input": {"region": "full"}}
+    captured = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            captured.append((self.path, self.headers, request))
+            self.send_response(200)
+            if len(captured) == 1:
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                events = [
+                    {"type": "content_block_start", "index": 0, "content_block": {**thinking, "thinking": "", "signature": ""}},
+                    {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": thinking["thinking"]}},
+                    {"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": thinking["signature"]}},
+                    {"type": "content_block_stop", "index": 0},
+                    {"type": "content_block_start", "index": 1, "content_block": {**preview, "input": {}}},
+                    {"type": "content_block_delta", "index": 1,
+                     "delta": {"type": "input_json_delta", "partial_json": json.dumps(preview["input"])}},
+                    {"type": "content_block_stop", "index": 1},
+                    {"type": "message_delta", "delta": {"stop_reason": "tool_use"}},
+                    {"type": "message_stop"},
+                ]
+                for event in events:
+                    self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
+            else:
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                answer = {"type": "tool_use", "id": "edit_1", "name": "apply_adjustments",
+                          "input": {"message": "Adjusted shadows", "changes": {"shadows": 18}}}
+                response = {"type": "message", "stop_reason": "tool_use", "content": [answer]}
+                self.wfile.write(json.dumps(response).encode())
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        panel = editor.assistant
+        panel.address = endpoint(f"http://127.0.0.1:{server.server_port}/v1", "anthropic")
+        panel.secret = "local-fixture-key"
+        panel.visual_access.add((panel.address, panel.model))
+        panel.set_reasoning_effort("high")
+        try:
+            for _ in range(200):
+                if not editor.preview_pending:
+                    break
+                QTest.qWait(10)
+            panel.input.setPlainText("Look at the photo, then set shadows to 18")
+            panel.submit()
+            for _ in range(500):
+                if not panel.busy:
+                    break
+                QTest.qWait(10)
+            assert not panel.busy and editor.settings().tone.shadows == 18
+        finally:
+            server.shutdown()
+            thread.join()
+
+    first, followup = [body for _, _, body in captured]
+    for path, headers, body in captured:
+        assert path == "/v1/messages"
+        assert headers["x-api-key"] == "local-fixture-key" and headers["anthropic-version"] == "2023-06-01"
+        assert headers["Authorization"] is None
+        assert body["thinking"] == {"type": "adaptive"} and body["output_config"] == {"effort": "high"}
+        assert "reasoning_effort" not in body and body["max_tokens"] > 0
+        assert body["system"][0]["type"] == "text"
+    assert first["messages"][-1]["content"] == [{"type": "text", "text": "Look at the photo, then set shadows to 18"}]
+    assert any(tool["name"] == "request_visual_preview" and "input_schema" in tool for tool in first["tools"])
+    assert followup["messages"][-2]["content"] == [thinking, preview]
+    result, _, visual = followup["messages"][-1]["content"]
+    assert result["tool_use_id"] == preview["id"] and json.loads(result["content"])["status"] == "ready"
+    assert visual["type"] == "image" and visual["source"]["type"] == "base64"
+    assert all("signed-content" not in message["content"] for message in panel.messages)
+
+
+def test_review_may_request_an_image_without_exposing_edit_tools(editor, monkeypatch):
+    from PySide6.QtNetwork import QNetworkReply
+
+    client = editor.assistant.client
+    posts, completed = [], []
+
+    def post(address, secret, body, callback):
+        posts.append((body, callback))
+        return SimpleNamespace(abort=lambda: None)
+
+    monkeypatch.setattr(client, "post", post)
+    client.request("https://example.test/v1/chat/completions", "test", "",
+                   [{"role": "system", "content": "Return a review decision as JSON."},
+                    {"role": "user", "content": "Review the candidate."}],
+                   lambda *args: completed.append(args), effort="medium",
+                   observations={"request_visual_preview": lambda region: ({"status": "ready"}, "data:image/png;base64,AA==")})
+
+    reply = SimpleNamespace(error=lambda: QNetworkReply.NetworkError.NoError)
+    first, received = posts[0]
+    assert [tool["function"]["name"] for tool in first["tools"]] == ["request_visual_preview"]
+    assert first["messages"][-1]["content"] == "Review the candidate."
+    call = function_call("request_visual_preview", region="full")
+    received(reply, 200, False, json.dumps({"choices": [{"message": {"tool_calls": [call]}}]}).encode())
+    followup, received = posts[1]
+    assert followup["reasoning_effort"] == "medium"
+    assert followup["messages"][-1]["content"][1]["type"] == "image_url"
+    result = json.dumps({"decision": "accept"})
+    received(reply, 200, False, json.dumps({"choices": [{"message": {"content": result}}]}).encode())
+    assert completed == [(result, "")]
+
+
+def test_anthropic_endpoint_resolution():
+    assert endpoint("https://api.anthropic.com") == "https://api.anthropic.com/v1/messages"
+    assert endpoint("https://proxy.test/api/v1/messages") == "https://proxy.test/api/v1/messages"
+    assert endpoint("https://proxy.test/api/v1/chat/completions", "anthropic") == "https://proxy.test/api/v1/messages"
+    assert endpoint("https://api.anthropic.com/v1/chat/completions") == "https://api.anthropic.com/v1/chat/completions"
 
 
 @pytest.fixture(scope="module")
@@ -230,13 +353,12 @@ def test_text_only_brightness_tracks_rendered_preview(editor, request_plan, tmp_
     path = tmp_path / "half-transparent.png"
     save_image(pixels, str(path))
     editor.load_path(str(path))
-    editor.assistant.attach.setChecked(False)
 
     def query():
         request = request_plan("这张图偏暗吗？")
         assert isinstance(request.messages[-1]["content"], str)
         state = json.loads(request.messages[0]["content"].split("Current editor state: ")[1])
-        assert not state["attached"]
+        assert not state["visual_preview_available"]
         request.finish(plan("chat"), "")
         return state["preview_brightness"]
 
@@ -965,7 +1087,7 @@ def test_config_loads_saved_secret_when_switching_back_to_another_origin(editor,
         dialog.deleteLater()
 
 
-def test_single_language_model_preserves_history_and_handles_attachments(editor, monkeypatch):
+def test_single_language_model_preserves_history_and_uses_authorized_preview_tool(editor, monkeypatch):
     panel = editor.assistant
     prefs = editor.preferences
     plain, vision = ("https://text.test/v1/chat/completions", "text"), ("https://vision.test/v1/chat/completions", "vision")
@@ -983,20 +1105,22 @@ def test_single_language_model_preserves_history_and_handles_attachments(editor,
     assert "key" not in prefs.value("assistant/profiles")
     calls = []
     def capture(address, model, secret, messages, callback, **kwargs):
-        calls.append((address, model, secret, messages))
+        calls.append((address, model, secret, messages, kwargs["observations"]))
         return SimpleNamespace(finish=callback, abort=lambda: None)
     monkeypatch.setattr(panel.client, "request", capture)
     for _ in range(200):
         if not editor.preview_pending:
             break
         QTest.qWait(10)
-    for attach, expected in ((False, plain), (True, plain)):
-        panel.attach.setChecked(attach)
+    for authorized in (False, True):
+        if authorized:
+            panel.visual_access.add(plain)
         panel.input.setPlainText("检查")
         panel.submit()
-        address, model, key, messages = calls[-1]
-        assert (address, model) == expected and key == keys[address]
-        assert isinstance(messages[-1]["content"], list) == attach
+        address, model, key, messages, observations = calls[-1]
+        assert (address, model) == plain and key == keys[address]
+        assert isinstance(messages[-1]["content"], str)
+        assert ("request_visual_preview" in observations) == authorized
         state = json.loads(messages[0]["content"].split("Current editor state: ")[1])
         assert state["user_editing_preference"] == "保留肤质"
         panel.request.finish(plan("chat"), "")
@@ -1046,7 +1170,6 @@ def test_auto_preview_is_opt_in_scoped_and_stale_safe(editor, monkeypatch):
         assert isinstance(messages[-1]["content"], str)
         return SimpleNamespace(obs=observations, finish=callback, abort=lambda: None)
     monkeypatch.setattr(panel.client, "request", capture)
-    panel.attach.setChecked(False)
     panel.input.setPlainText("看人脸")
     panel.submit()
     assert "request_visual_preview" not in panel.request.obs
@@ -1073,7 +1196,6 @@ def test_auto_preview_is_opt_in_scoped_and_stale_safe(editor, monkeypatch):
 
 def test_review_loop_stages_corrections_and_undoes_once(editor, request_plan, monkeypatch):
     panel = editor.assistant
-    panel.attach.setChecked(False)
     initial = editor.settings()
     saved = []
     monkeypatch.setattr(editor, "save_style", lambda: saved.append(editor.settings().tone))
@@ -1336,7 +1458,6 @@ def test_request_reads_uncached_faces_then_brightens_only_the_left_face(editor, 
     from threading import Thread
     import editor.pipeline as pipeline
     panel = editor.assistant
-    panel.attach.setChecked(False)
     detections = []
     def detect(image):
         detections.append(image.shape)

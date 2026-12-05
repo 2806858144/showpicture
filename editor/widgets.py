@@ -286,6 +286,8 @@ class DropdownBox(GlassDropdownBox):
 
 
 class DropdownButton(DropdownMouseFeedback, QPushButton):
+    show_chevron = True
+
     def __init__(self, text: str):
         super().__init__(text)
         self.setObjectName("dropdownButton")
@@ -302,7 +304,8 @@ class DropdownButton(DropdownMouseFeedback, QPushButton):
         option.features &= ~QStyleOptionButton.ButtonFeature.HasMenu
         painter = QStylePainter(self)
         painter.drawControl(QStyle.ControlElement.CE_PushButton, option)
-        draw_dropdown_chevron(painter, option, rotation=180 * self.menu_expansion)
+        if self.show_chevron:
+            draw_dropdown_chevron(painter, option, rotation=180 * self.menu_expansion)
 
 
 class StepSpinBox(QSpinBox):

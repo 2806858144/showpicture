@@ -48,6 +48,7 @@ from .preview_cache import PreviewCache
 from .settings_page import SettingsPage
 from .shortcut_bindings import ShortcutBindings, TEXT_NUDGES
 from .shortcut_page import ShortcutPage
+from .react_widget import ReactWidgetView
 from .squish_switch import SquishSwitch, SwitchView
 from .theme import (
     COLOR_STYLES, DEFAULT_ACCENT, DEFAULT_COLOR_STYLE, STYLESHEET, THEME_MODES,
@@ -92,6 +93,7 @@ class EditorWindow(QMainWindow):
         self.draft = DraftSession()
         self.original_preview = QImage()
         self.edited_preview = QImage()
+        self.edited_source_size = QSize()
         self.edited_composition = None
         self.edited_full_preview = False
         self.split_frames = {}
@@ -107,6 +109,7 @@ class EditorWindow(QMainWindow):
         self.cutout_result_handler = None
         self.discard_cutout_result = False
         self.preview_pending = False
+        self.preview_busy_visible = False
         self.preview_error = ""
         self.file_message = None
         self.compare_key_held = None
@@ -128,6 +131,8 @@ class EditorWindow(QMainWindow):
         self.pool.setMaxThreadCount(2)
         self.preview_timer = QTimer(self, singleShot=True, interval=16)
         self.preview_timer.timeout.connect(self.start_preview)
+        self.preview_busy_timer = QTimer(self, singleShot=True, interval=150)
+        self.preview_busy_timer.timeout.connect(self.show_preview_busy)
         self.file_message_timer = QTimer(self, singleShot=True, interval=9000)
         self.file_message_timer.timeout.connect(self.clear_file_message)
         self.status_hint_timer = QTimer(self, singleShot=True, interval=2000)
@@ -690,6 +695,7 @@ class EditorWindow(QMainWindow):
         if mode not in GLASS_MODES or mode == self.liquid_glass.mode:
             return
         self.liquid_glass.set_mode(mode)
+        self.assistant.effort_popup.sync()
         self.tool_navigation.set_glass_enabled(mode != "off")
         self.update_navigation_gutter()
         self.theme_page.set_glass_mode(mode)
@@ -968,10 +974,10 @@ class EditorWindow(QMainWindow):
                     and self.workspace.currentWidget() is self.body
                     and QApplication.activePopupWidget() is None and self.keymap.matches("compare", event)):
                 focus = QApplication.focusWidget()
-                switch_has_focus = isinstance(focus, SwitchView) or (
-                    focus is not None and isinstance(focus.parentWidget(), SwitchView)
+                web_control_has_focus = isinstance(focus, ReactWidgetView) or (
+                    focus is not None and isinstance(focus.parentWidget(), ReactWidgetView)
                 )
-                if (not switch_has_focus and focus not in (self.text.layer_list, self.local_tone.layer_list)
+                if (not web_control_has_focus and focus not in (self.text.layer_list, self.local_tone.layer_list)
                         and not isinstance(focus, (QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox, QComboBox))
                         and (not isinstance(focus, QAbstractButton) or focus is self.compare)):
                     self.compare_key_held = event.key()
@@ -1021,7 +1027,10 @@ class EditorWindow(QMainWindow):
         self.last_exported_edits = None
         self.original_preview = thumbnail
         self.edited_preview = self.original_preview
+        self.edited_source_size = QSize(original.shape[1], original.shape[0])
         self.edited_composition = None
+        self.preview_busy_visible = False
+        self.preview_busy_timer.stop()
         self.split_frames.clear()
         self.split_before = None
         self.canvas.split_position = 0.5
@@ -1567,7 +1576,6 @@ class EditorWindow(QMainWindow):
             self.current_edits = edits
             self.update_availability()
             if replace(edits, texts=previous.texts) == previous:
-                self.assistant.refresh_thumbnail()
                 return
         self.sync_repair_tool()
         self.revision += 1
@@ -1593,11 +1601,17 @@ class EditorWindow(QMainWindow):
             else:
                 self.history_merge_timer.start()
 
+    def show_preview_busy(self) -> None:
+        if self.preview_pending and not self.closing:
+            self.preview_busy_visible = True
+            self.update_status()
+
     def start_preview(self, full=False) -> None:
         if self.original is not None and self.preview_task is None and not self.closing:
             if not self.preview_pending:
                 self.preview_pending = True
-                self.update_status()
+            if not self.preview_busy_visible and not self.preview_busy_timer.isActive():
+                self.preview_busy_timer.start()
             split = self.split_compare.isChecked()
             cached = self.split_frames.get(full) if split else None
             before = cached[1] if cached and cached[0] == self.current_edits.composition_key() else None
@@ -1614,6 +1628,7 @@ class EditorWindow(QMainWindow):
         if edits != self.current_edits:
             self.apply_settings(edits)
         self.preview_timer.stop()
+        self.preview_busy_timer.stop()
         self.preview_task = task
         self.finish_preview(self.revision, output, faces, "")
 
@@ -1623,11 +1638,12 @@ class EditorWindow(QMainWindow):
         if self.closing:
             return
         composition = task.settings.composition_key()
-        same_frame = (task.original is self.original and composition == self.current_edits.composition_key()
+        same_frame = (task.original is self.original
                       and task.settings.repair_strokes == self.preview_repair_strokes())
         if same_frame and not error:
             self.edited_preview, histogram, before, matte = output
-            self.assistant.refresh_thumbnail()
+            height, width = self.original.shape[:2]
+            self.edited_source_size = QSize(*output_size(width, height, task.settings))
             self.cutout.set_matte_preview(task.settings.cutout.matte_key(), matte)
             if self.workspace.currentWidget() is self.theme_page:
                 self.theme_page.preview.set_image(self.edited_preview)
@@ -1649,6 +1665,8 @@ class EditorWindow(QMainWindow):
             self.start_preview(full=True)
         else:
             self.preview_pending = False
+            self.preview_busy_visible = False
+            self.preview_busy_timer.stop()
             self.preview_error = error
             if error:
                 self.set_beauty_face_count(None)
@@ -1707,8 +1725,12 @@ class EditorWindow(QMainWindow):
         image = self.original_preview if compare else self.edited_preview
         if self.original is not None:
             height, width = self.original.shape[:2]
-            w, h = (width, height) if compare else output_size(width, height, self.current_edits)
-            self.canvas.source_size = QSize(w, h)
+            if compare:
+                self.canvas.source_size = QSize(width, height)
+            elif not self.edited_source_size.isEmpty():
+                self.canvas.source_size = self.edited_source_size
+            else:
+                self.canvas.source_size = QSize(*output_size(width, height, self.current_edits))
             if compare and self.canvas.zoom is not None:
                 image = to_qimage(self.original)
         self.canvas.set_image(image)
@@ -1833,14 +1855,15 @@ class EditorWindow(QMainWindow):
     def update_status(self) -> None:
         analyzing = self.color_task is not None and (self.color_task[0].analysis is self.color_analysis
                                                       or self.pending_color_task is not None)
-        busy = self.export_task is not None or self.preview_pending or self.cutout_task is not None or analyzing
+        preview_busy = self.preview_pending and self.preview_busy_visible
+        busy = self.export_task is not None or preview_busy or self.cutout_task is not None or analyzing
         if self.compare.comparing:
             message = tr("正在查看完整原图")
         elif self.export_task is not None:
             message = tr("正在导出图片…")
         elif self.cutout_task is not None:
             message = self.cutout.activity_text
-        elif self.preview_pending:
+        elif preview_busy:
             message = tr("正在更新预览…")
         elif analyzing:
             message = tr("正在分析照片色彩…")
@@ -1877,6 +1900,7 @@ class EditorWindow(QMainWindow):
         self.assistant.reset_session(archive=False)
         self.liquid_glass.close()
         self.preview_timer.stop()
+        self.preview_busy_timer.stop()
         self.pool.waitForDone()
         self.preview_caches.clear()
         super().closeEvent(event)

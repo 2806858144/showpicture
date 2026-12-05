@@ -1,9 +1,9 @@
 import re
-from math import ceil, cos, floor, pi, radians, sin, tau
+from math import ceil, cos, floor, radians, sin, tau
 from random import sample
 
 from PySide6.QtCore import (
-    QIODevice, QSaveFile, QEasingCurve, QElapsedTimer, QEvent, QPoint, QPointF, QRect, QRectF, QSize, QTime, QTimer, Qt,
+    QIODevice, QSaveFile, QEasingCurve, QElapsedTimer, QEvent, QObject, QPoint, QPointF, Property, QRect, QRectF, QSize, QTime, QTimer, Qt,
     QVariantAnimation, Signal,
 )
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QRadialGradient, QTextOption
@@ -16,6 +16,7 @@ from shiboken6 import isValid
 from tone.local import MASK_NAMES
 from .assistant_client import FIELDS, LOCAL_FIELDS, NONNEGATIVE_FIELDS, slider_values
 from .i18n import tr
+from .react_widget import ReactWidgetView
 from .theme import DARK, mix
 from .theme_transition import ease_out_curve, motion_enabled, spring_position
 from .widgets import DisclosureButton, KeyboardFocusButton, KeyboardFocusToolButton, paint_check_mark
@@ -496,34 +497,55 @@ class RetryButton(KeyboardFocusToolButton):
         painter.end()
 
 
-class WaitingIndicator(QWidget):
-    def __init__(self, icon):
-        super().__init__()
-        self.icon = icon
-        self.phase = 0.0
-        self.opacity = 1.0
-        self.setFixedSize(76, 30)
-        self.setAccessibleName(tr("等待回复…"))
+class WaitingLatticeState(QObject):
+    stateChanged = Signal()
+
+    @Property("QVariantMap", notify=stateChanged)
+    def state(self):
+        loader = self.parent()
+        return {
+            "kind": "waiting",
+            "visible": loader.isVisible(),
+            "label": tr("等待回复…"),
+            "color": loader.colors["text"],
+            "surface": loader.colors["surface"],
+            "reduceMotion": not motion_enabled(loader),
+        }
+
+
+class WaitingLattice(ReactWidgetView):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.colors = DARK
+        self.setFixedSize(22, 30)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.beat = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=1080)
-        self.beat.setLoopCount(-1)
-        self.beat.valueChanged.connect(self.set_phase)
+        self.load_component(WaitingLatticeState(self), background=QColor(self.colors["surface"]))
+        self.hide()
 
-    def set_phase(self, phase):
-        self.phase = phase
-        self.update()
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        if self.opacity == 1.0 and motion_enabled(self):
-            self.beat.start()
+    def set_colors(self, colors):
+        self.colors = colors
+        self.page().setBackgroundColor(QColor(colors["surface"]))
+        self.bridge.stateChanged.emit()
 
     def hideEvent(self, event):
-        self.beat.stop()
         super().hideEvent(event)
+        self.bridge.stateChanged.emit()
+
+
+class WaitingIndicator(QWidget):
+    def __init__(self, icon, loader):
+        super().__init__()
+        self.icon = icon
+        self.opacity = 1.0
+        self.setFixedSize(56, 30)
+        self.setAccessibleName(tr("等待回复…"))
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        loader.setParent(self)
+        loader.move(34, 0)
+        loader.show()
 
     def fade_out(self):
-        self.beat.stop()
         self.raise_()
         fade = QVariantAnimation(self, startValue=1.0, endValue=0.0, duration=100)
         fade.valueChanged.connect(self.set_opacity)
@@ -539,13 +561,6 @@ class WaitingIndicator(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setOpacity(self.opacity)
         self.icon.paint(painter, QRect(0, 2, 26, 26))
-        painter.setBrush(self.palette().windowText())
-        painter.setPen(Qt.PenStyle.NoPen)
-        for index in range(3):
-            step = (self.phase - index * 0.13) / 0.34
-            lift = sin(pi * step) ** 2 if 0 < step < 1 else 0
-            painter.setOpacity(self.opacity * (0.52 + 0.40 * lift))
-            painter.drawEllipse(QPointF(37 + index * 11, 17 - 4 * lift), 2.6, 2.6)
         painter.end()
 
 
@@ -832,6 +847,7 @@ class Conversation(QStackedWidget):
         self.feed.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.feed.setSpacing(12)
         self.scroll.setWidget(body)
+        self.wait_lattice = WaitingLattice(body)
         self.scroll.viewport().installEventFilter(self)
         self.addWidget(self.scroll)
         self.follow = True
@@ -922,26 +938,40 @@ class Conversation(QStackedWidget):
         slot = QWidget()
         layout = QVBoxLayout(slot)
         layout.setContentsMargins(0, 0, 0, 0)
-        self.waiting = WaitingIndicator(icon)
+        self.waiting = WaitingIndicator(icon, self.wait_lattice)
         layout.addWidget(self.waiting)
+        stage = message_label("", "assistantMuted")
+        stage.hide()
+        layout.addWidget(stage)
         self.feed.addWidget(slot)
+        self.refresh_wait_stage()
 
     def set_wait_stage(self, source, **fields):
         self.wait_stage = source, fields
         self.refresh_wait_stage()
 
+    def clear_wait_stage(self):
+        if self.wait_stage is not None:
+            self.wait_stage = None
+            self.refresh_wait_stage()
+
     def refresh_wait_stage(self):
-        if self.wait_stage is not None and self.waiting is not None:
+        if self.waiting is not None:
+            stage = self.waiting.parentWidget().layout().itemAt(1).widget()
+            if self.wait_stage is None:
+                stage.hide()
+                return
             source, fields = self.wait_stage
-            text = tr(source, **{name: tr(value) for name, value in fields.items()})
-            layout = self.waiting.parentWidget().layout()
-            if layout.count() == 1:
-                layout.addWidget(message_label(text, "assistantMuted"))
-            else:
-                layout.itemAt(1).widget().setText(text)
+            stage.setText(tr(source, **{name: tr(value) for name, value in fields.items()}))
+            stage.show()
+
+    def park_wait_lattice(self):
+        self.wait_lattice.hide()
+        self.wait_lattice.setParent(self.scroll.widget())
 
     def end_wait(self):
         if self.waiting is not None:
+            self.park_wait_lattice()
             slot = self.waiting.parentWidget()
             self.waiting = self.wait_stage = None
             self.remove_message(slot)
@@ -1009,6 +1039,7 @@ class Conversation(QStackedWidget):
         self.setCurrentIndex(1)
         animate = self.begin_arrival()
         if completes_request and self.waiting is not None:
+            self.park_wait_lattice()
             indicator, self.waiting = self.waiting, None
             self.wait_stage = None
             slot = indicator.parentWidget().layout()
@@ -1147,6 +1178,7 @@ class Conversation(QStackedWidget):
 
     def clear(self):
         self.finish_entrances()
+        self.end_wait()
         self.waiting = self.wait_stage = None
         self.selected_user_message = None
         while self.feed.count():

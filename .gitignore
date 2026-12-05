@@ -8,3 +8,6 @@ dist/
 /audit_showpicture.py
 /UX-AUDIT.md
 /assets/squish-switch/node_modules/
+/models/speech/sherpa-onnx-*/
+/models/speech/*.tar.bz2
+/models/speech/*.part

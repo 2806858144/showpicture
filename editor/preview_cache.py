@@ -8,7 +8,7 @@ def _buffer_owner(image: np.ndarray) -> np.ndarray:
 
 
 class PreviewCache:
-    """Keep the latest composition, denoise and dehaze results for one preview size.
+    """Keep the latest composition, denoise, dehaze, filter and pre-local results for one preview size.
 
     The editor runs one preview task at a time. Export tasks do not use this cache.
     """
@@ -17,12 +17,19 @@ class PreviewCache:
         self.original = original
         self.preview = preview
         self.source_cache = source_cache
-        self.byte_limit = (16 if preview else 112) * 1024 ** 2
+        self.byte_limit = (24 if preview else 112) * 1024 ** 2
         self._source_buffer = _buffer_owner(original)
+        self._base_key = None
+        self._base_image = None
+        self._base_scale = 1.0
         self._key = None
         self._images = (None, None, None)
         self._scale = 1.0
         self._color_sources = [(None, None), (None, None)]
+        self._filter_key = None
+        self._filter_image = None
+        self._local_key = None
+        self._local_state = None
 
     def color_source_limit(self, rotated):
         # A fine rotation can enlarge the frame even at the same preview resolution.
@@ -38,22 +45,50 @@ class PreviewCache:
         self._color_sources[slot] = (key, sources)
         return sources
 
+    def reuse_base(self, key):
+        if key != self._base_key:
+            self._base_key = key
+            self._base_image = None
+            self._base_scale = 1.0
+        return self._base_image, self._base_scale
+
+    def remember_base(self, key, image, scale):
+        if image is not None:
+            owner = _buffer_owner(image)
+            size = 0 if id(owner) == id(self._source_buffer) else owner.nbytes
+            if size <= self.byte_limit // 2:
+                image.setflags(write=False)
+                self._base_key = key
+                self._base_image = image
+                self._base_scale = scale
+                return
+        self._base_key = key
+        self._base_image = None
+        self._base_scale = scale
+
     def reuse(self, key):
         # Drop invalid results before re-rendering so they do not occupy working memory.
-        composed, denoised, dehazed = self._images
+        composed, denoised, dehazed_full = self._images
         if self._key is None or key[0] != self._key[0]:
-            composed = denoised = dehazed = None
+            composed = denoised = dehazed_full = None
+            self._filter_key = self._filter_image = None
+            self._local_key = self._local_state = None
         elif key[1] != self._key[1]:
-            denoised = dehazed = None
-        elif key[2] != self._key[2]:
-            dehazed = None
+            denoised = dehazed_full = None
+            self._filter_key = self._filter_image = None
+            self._local_key = self._local_state = None
         self._key = key
-        self._images = (composed, denoised, dehazed)
+        self._images = (composed, denoised, dehazed_full)
         return self._images, self._scale
 
     def remember(self, images, scale):
         remaining = self.byte_limit
         counted = {id(self._source_buffer)}  # The original is already kept by the editor.
+        if self._base_image is not None:
+            base_owner = _buffer_owner(self._base_image)
+            if id(base_owner) not in counted:
+                remaining = max(0, remaining - base_owner.nbytes)
+                counted.add(id(base_owner))
         retained = []
         # Prefer the latest usable stage when all intermediates would exceed the budget.
         for image in reversed(images):
@@ -69,3 +104,39 @@ class PreviewCache:
             retained.append(image)
         self._images = tuple(reversed(retained))
         self._scale = scale
+
+    def filter_full(self, key, build):
+        if self._filter_key == key and self._filter_image is not None:
+            return self._filter_image
+        self._filter_key = None
+        self._filter_image = None
+        image = build()
+        if image is not None and image.nbytes <= self.byte_limit // 2:
+            image.setflags(write=False)
+            self._filter_key = key
+            self._filter_image = image
+        return image
+
+    def clear_filter(self):
+        self._filter_key = None
+        self._filter_image = None
+
+    def reuse_pre_local(self, key):
+        if self._local_key == key and self._local_state is not None:
+            return self._local_state
+        self._local_key = None
+        self._local_state = None
+        return None
+
+    def remember_pre_local(self, key, image, face_count):
+        if image is not None and image.nbytes <= self.byte_limit // 2:
+            image.setflags(write=False)
+            self._local_key = key
+            self._local_state = (image, face_count)
+        else:
+            self._local_key = None
+            self._local_state = None
+
+    def clear_pre_local(self):
+        self._local_key = None
+        self._local_state = None

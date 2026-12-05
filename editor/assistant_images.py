@@ -10,7 +10,7 @@ from .i18n import tr
 
 
 def image_endpoint(address, *, edit=False):
-    url = QUrl(endpoint(address))
+    url = QUrl(endpoint(address, "openai"))
     path = url.path(QUrl.ComponentFormattingOption.FullyEncoded).removesuffix("/chat/completions")
     for suffix in ("/images/generations", "/images/edits"):
         path = path.removesuffix(suffix)

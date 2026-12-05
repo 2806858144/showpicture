@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 
 from fileio.images import rgb_on_white
-from geometry.operations import preview_size, resize_for_preview, resize_image
+from geometry.operations import crop_to_box, preview_size, resize_for_preview, resize_image, rotate_right_angles
 
 
 MAX_MATTE_EDGE = 1024
@@ -161,6 +161,29 @@ def apply_matte(image: np.ndarray, encoded: str, edge_shift: int = 0, feather: i
     alpha = original_alpha
     if edge_shift or feather:
         alpha = cv2.resize(adjusted_alpha(encoded, edge_shift, feather), (width, height), interpolation=cv2.INTER_LINEAR)
+    return _compose_matte(image, estimated, original_alpha, alpha)
+
+
+def apply_matte_cropped(
+    image: np.ndarray, encoded: str, edge_shift: int = 0, feather: int = 0,
+    rotation: int = 0, crop: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
+) -> np.ndarray:
+    """在已旋转裁剪并缩放后的预览图上直接合成主体蒙版，避免大图 RGBA 往返缩放。"""
+    if not encoded:
+        return image
+    height, width = image.shape[:2]
+    matte = crop_to_box(rotate_right_angles(decode_matte(encoded), rotation), crop)
+    estimated = resize_image(matte, (width, height), cv2.INTER_LINEAR)
+    original_alpha = estimated[..., 3]
+    alpha = original_alpha
+    if edge_shift or feather:
+        adjusted = crop_to_box(rotate_right_angles(adjusted_alpha(encoded, edge_shift, feather), rotation), crop)
+        alpha = cv2.resize(adjusted, (width, height), interpolation=cv2.INTER_LINEAR)
+    return _compose_matte(image, estimated, original_alpha, alpha)
+
+
+def _compose_matte(image: np.ndarray, estimated: np.ndarray, original_alpha: np.ndarray, alpha: np.ndarray) -> np.ndarray:
+    height, width = image.shape[:2]
     result = np.empty((height, width, 4), dtype=np.uint8)
     result[..., :3] = image[..., :3]
     if image.shape[2] == 4:

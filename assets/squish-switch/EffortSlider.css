@@ -1,0 +1,145 @@
+.effort-popup {
+  box-sizing: border-box;
+  height: 100%;
+  padding: 13px 15px 14px;
+}
+
+.effort-head, .effort-ends {
+  display: flex;
+  align-items: center;
+  color: var(--effort-muted);
+  line-height: 18px;
+}
+
+.effort-head { gap: 8px; }
+.effort-head strong { color: var(--effort-ink, CanvasText); }
+.effort-reset {
+  margin-left: auto;
+  padding: 1px 5px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.effort-reset:hover { background: var(--effort-track); }
+.effort-help {
+  margin-left: auto;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  width: 12px;
+  line-height: 12px;
+  text-align: center;
+  font-size: 9px;
+}
+.effort-reset + .effort-help { margin-left: 0; }
+
+.effort-ends {
+  justify-content: space-between;
+  margin-top: 12px;
+  font-size: 12px;
+}
+
+.effort-track {
+  position: relative;
+  height: 22px;
+  margin-top: 7px;
+  border-radius: 11px;
+  background: var(--effort-track);
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+}
+.effort-track:focus { outline: none; }
+
+.effort-track-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0;
+  border-radius: inherit;
+  background: var(--effort-fill);
+  pointer-events: none;
+}
+.effort-track-fill[data-selected] { width: var(--thumb-x); }
+.effort-dot {
+  position: absolute;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  margin: -2px 0 0 -2px;
+  border-radius: 50%;
+  background: var(--effort-muted);
+  opacity: 0.5;
+  pointer-events: none;
+}
+.effort-track:is(:focus-visible, [data-keyboard-focus]) .effort-dot {
+  background: var(--effort-ink);
+  opacity: 1;
+}
+.effort-thumb {
+  position: absolute;
+  top: -3px;
+  left: var(--thumb-x);
+  width: 14px;
+  height: 28px;
+  margin-left: -7px;
+  border-radius: 7px;
+  background: var(--effort-thumb-color);
+  box-shadow: 0 2px 6px #0004;
+  pointer-events: none;
+}
+.effort-popup:not(.effort-static) .effort-thumb { transition: left 180ms cubic-bezier(0.23, 1, 0.32, 1); }
+.effort-popup:not(.effort-static) .effort-track-fill { transition: width 180ms cubic-bezier(0.23, 1, 0.32, 1); }
+.effort-track[data-dragging] .effort-thumb, .effort-track[data-dragging] .effort-track-fill { transition: none; }
+
+.effort-popup[data-glass="standard"] {
+  --track-tint: 76%;
+  --thumb-tint: 73%;
+  --thumb-blur: 3px;
+  --glass-glint: #ffffff3b;
+}
+.effort-popup[data-glass="extreme"] {
+  --track-tint: 55%;
+  --thumb-tint: 56%;
+  --thumb-blur: 1.5px;
+  --glass-glint: #ffffff68;
+}
+.effort-popup[data-glass] .effort-track {
+  background: linear-gradient(180deg, var(--glass-glint), transparent 42%, #0002),
+              color-mix(in srgb, var(--effort-track) var(--track-tint), transparent);
+}
+.effort-popup[data-glass] .effort-track-fill {
+  background: linear-gradient(180deg, #fff3, transparent 42%, #0001),
+              color-mix(in srgb, var(--effort-fill) var(--track-tint), transparent);
+}
+.effort-popup[data-glass] .effort-thumb {
+  background: linear-gradient(160deg, #fff9, transparent 45%, #fff3),
+              color-mix(in srgb, var(--effort-thumb-color) var(--thumb-tint), transparent);
+  backdrop-filter: blur(var(--thumb-blur)) saturate(1.25);
+}
+.effort-popup[data-glass] :is(.effort-track, .effort-thumb)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  opacity: 0;
+  pointer-events: none;
+}
+.effort-popup[data-glass] .effort-track::before {
+  background: linear-gradient(180deg, var(--glass-glint), transparent 62%);
+}
+.effort-popup[data-glass] .effort-thumb::before {
+  background: radial-gradient(ellipse at 35% 15%, #fffb, transparent 70%);
+}
+.effort-popup[data-glass]:not(.effort-static) :is(.effort-track, .effort-thumb)::before {
+  transition: opacity 140ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.effort-popup[data-glass] .effort-track[data-dragging]::before,
+.effort-popup[data-glass] .effort-track[data-dragging] .effort-thumb::before { opacity: 1; }
+
+@media (prefers-reduced-motion: reduce) {
+  .effort-popup:not(.effort-static) .effort-thumb,
+  .effort-popup:not(.effort-static) .effort-track-fill,
+  .effort-popup[data-glass]:not(.effort-static) :is(.effort-track, .effort-thumb)::before { transition: none; }
+}

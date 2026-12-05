@@ -31,7 +31,7 @@ class LayerSwitchRail(SwitchView):
         super().__init__(layers.viewport())
         self.layers = layers
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-        self.load_switches(LayerSwitchState(self))
+        self.load_component(LayerSwitchState(self))
 
 
 class LayerSwitchList(QListWidget):
