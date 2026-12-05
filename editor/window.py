@@ -64,7 +64,9 @@ from .widgets import (
     CompareButton, DefaultSlider, DragScrollArea, ElidedLabel, GeometryButton,
     NativeDropdownBox, OpenImageButton, SliderRow, panel_heading,
 )
-from .worker import ColorAnalysisTask, CutoutTask, RenderTask, brightness_histogram
+from .worker import (
+    ColorAnalysisTask, CutoutTask, INTERACTIVE_PREVIEW_EDGE, RenderTask, STANDARD_PREVIEW_EDGE, brightness_histogram,
+)
 from .workspace_routes import WorkspaceRoutes
 
 
@@ -96,6 +98,7 @@ class EditorWindow(QMainWindow):
         self.edited_source_size = QSize()
         self.edited_composition = None
         self.edited_full_preview = False
+        self.edited_interactive = False
         self.split_frames = {}
         self.split_before = None
         self.rotation = 0
@@ -1017,8 +1020,13 @@ class EditorWindow(QMainWindow):
         source_cache = SourcePreparation(original)
         self.color_analysis = ColorAnalysis(original, source_cache)
         self.pending_color_task = None
-        self.preview_caches = {preview: PreviewCache(original, preview=preview, source_cache=source_cache)
-                               for preview in (True, False)}
+        self.preview_caches = {
+            "interactive": PreviewCache(original, preview=True, source_cache=source_cache,
+                                        max_preview_edge=INTERACTIVE_PREVIEW_EDGE),
+            "standard": PreviewCache(original, preview=True, source_cache=source_cache,
+                                     max_preview_edge=STANDARD_PREVIEW_EDGE),
+            "full": PreviewCache(original, preview=False, source_cache=source_cache),
+        }
         self.canvas.select_annotation(None)
         self.canvas.zoom = None
         self.picker.setChecked(False)
@@ -1029,6 +1037,7 @@ class EditorWindow(QMainWindow):
         self.edited_preview = self.original_preview
         self.edited_source_size = QSize(original.shape[1], original.shape[0])
         self.edited_composition = None
+        self.edited_interactive = False
         self.preview_busy_visible = False
         self.preview_busy_timer.stop()
         self.split_frames.clear()
@@ -1135,9 +1144,11 @@ class EditorWindow(QMainWindow):
         previous = self.edit_history.finish(self.current_edits)
         if previous is not None and previous != self.current_edits:
             self.update_availability()
-        if (previous is not None and self.canvas.zoom is not None and not self.preview_pending
-                and not self.edited_preview_is_full_size()):
-            self.start_preview(full=True)
+        if previous is not None and not self.preview_pending:
+            if self.edited_interactive:
+                self.start_preview()
+            elif self.canvas.zoom is not None and not self.edited_preview_is_full_size():
+                self.start_preview(full=True)
 
     def finish_history_for(self, source) -> None:
         if self.history_merge_source is source:
@@ -1231,7 +1242,9 @@ class EditorWindow(QMainWindow):
         if active and self.edited_composition == self.current_edits.composition_key():
             height, width = self.original.shape[:2]
             size = QSize(width, height)
-            projection = source_projection(width, height, self.current_edits, preview=not self.edited_full_preview)
+            edge = INTERACTIVE_PREVIEW_EDGE if self.edited_interactive else STANDARD_PREVIEW_EDGE
+            projection = source_projection(width, height, self.current_edits,
+                                           preview=not self.edited_full_preview, max_preview_edge=edge)
         self.canvas.set_repair_frame(active, size, projection)
 
     def add_repair_stroke(self, stroke: RepairStroke):
@@ -1612,13 +1625,19 @@ class EditorWindow(QMainWindow):
                 self.preview_pending = True
             if not self.preview_busy_visible and not self.preview_busy_timer.isActive():
                 self.preview_busy_timer.start()
+            interactive = not full and self.edit_history.group_start is not None
+            fast_geometry = interactive and self.tabs.currentWidget() is self.geometry_page
+            cache_key = "full" if full else ("interactive" if interactive else "standard")
             split = self.split_compare.isChecked()
-            cached = self.split_frames.get(full) if split else None
+            split_key = (full, interactive)
+            cached = self.split_frames.get(split_key) if split else None
             before = cached[1] if cached and cached[0] == self.current_edits.composition_key() else None
             edits = replace(self.current_edits, repair_strokes=()) if self.repair_effects_hidden else self.current_edits
             self.preview_task = RenderTask(self.revision, self.original, edits,
-                                           full_preview=full, face_analysis=self.face_analysis,
-                                           preview_cache=self.preview_caches[not full], split_comparison=split,
+                                           full_preview=full, interactive=interactive,
+                                           fast_geometry=fast_geometry,
+                                           face_analysis=self.face_analysis,
+                                           preview_cache=self.preview_caches[cache_key], split_comparison=split,
                                            before=before)
             self.preview_task.signals.finished.connect(self.finish_preview)
             self.pool.start(self.preview_task)
@@ -1649,9 +1668,10 @@ class EditorWindow(QMainWindow):
                 self.theme_page.preview.set_image(self.edited_preview)
             self.edited_composition = composition
             self.edited_full_preview = task.full_preview
+            self.edited_interactive = task.interactive
             self.split_before = before if self.split_compare.isChecked() else None
             if self.split_before is not None:
-                self.split_frames[task.full_preview] = (composition, before)
+                self.split_frames[(task.full_preview, task.interactive)] = (composition, before)
             self.tone.set_histogram(histogram)
             if not self.compare.comparing:
                 self.show_image()
@@ -1659,6 +1679,8 @@ class EditorWindow(QMainWindow):
             if task.settings.face_filter == self.current_edits.face_filter:
                 self.filters.set_face_count(faces if task.settings.uses_face_filter() else None)
         if revision != self.revision:
+            self.start_preview()
+        elif not error and task.interactive and self.edit_history.group_start is None:
             self.start_preview()
         elif (not error and not task.full_preview and self.canvas.zoom is not None and self.edit_history.group_start is None
               and not self.edited_preview_is_full_size()):

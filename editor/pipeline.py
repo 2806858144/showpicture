@@ -102,7 +102,9 @@ def output_size(width: int, height: int, edits: EditSettings) -> tuple[int, int]
     return rotated_size(x2 - x1, y2 - y1, edits.rotation_angle, crop_corners=edits.crop_rotation_corners)
 
 
-def source_projection(width: int, height: int, edits: EditSettings, *, preview: bool) -> tuple[np.ndarray, np.ndarray]:
+def source_projection(
+    width: int, height: int, edits: EditSettings, *, preview: bool, max_preview_edge: int = 1200,
+) -> tuple[np.ndarray, np.ndarray]:
     """Map original pixel centers to the canvas raster and return its photo boundary."""
     quarter, (width, height) = rotation_matrix(width, height, edits.rotation * 90)
     left, top, right, bottom = crop_bounds(width, height, edits.crop)
@@ -111,7 +113,7 @@ def source_projection(width: int, height: int, edits: EditSettings, *, preview: 
     crop = np.array([[1, 0, -left], [0, 1, -top], [0, 0, 1]])
     projection = crop @ np.vstack((quarter, (0, 0, 1)))
     if preview:
-        preview_width, preview_height = preview_size(width, height)
+        preview_width, preview_height = preview_size(width, height, max_preview_edge)
         sx, sy = preview_width / width, preview_height / height
         # Resize maps pixel centers through the image edges rather than through the first pixel center.
         projection = np.array([[sx, 0, (sx - 1) / 2], [0, sy, (sy - 1) / 2], [0, 0, 1]]) @ projection
@@ -138,15 +140,15 @@ def _compose_image(
     return correct_geometry(image, edits.geometry), scale
 
 
-def project_subject_mask(mask, source_size, edits, width, height, *, preview=False):
+def project_subject_mask(mask, source_size, edits, width, height, *, preview=False, max_preview_edge: int = 1200):
     """Sample a source-anchored silhouette in the requested output coordinate system."""
     alpha = decode_matte(mask.subject_png)[..., 3]
     sw, sh = source_size
     mw, mh = alpha.shape[1], alpha.shape[0]
-    projection, _ = source_projection(sw, sh, edits, preview=preview)
+    projection, _ = source_projection(sw, sh, edits, preview=preview, max_preview_edge=max_preview_edge)
     fw, fh = (sh, sw) if edits.rotation % 2 else (sw, sh)
     l, t, r, b = crop_bounds(fw, fh, edits.crop)
-    cw, ch = (preview_size(r-l, b-t) if preview else (r-l, b-t))
+    cw, ch = (preview_size(r-l, b-t, max_preview_edge) if preview else (r-l, b-t))
     ow, oh = rotated_size(cw, ch, edits.rotation_angle, crop_corners=edits.crop_rotation_corners)
 
     def scale(x, y):
@@ -213,8 +215,10 @@ def white_balance_at(image: np.ndarray, edits: EditSettings, u: float, v: float)
                    tint=int(np.clip(round((g - (r + b) / 2) * 250 * gain), -100, 100)))
 
 
-def render_composition(original: np.ndarray, edits: EditSettings, *, preview: bool) -> np.ndarray:
-    image, _ = _compose_image(original, edits, preview)
+def render_composition(
+    original: np.ndarray, edits: EditSettings, *, preview: bool, max_preview_edge: int = 1200,
+) -> np.ndarray:
+    image, _ = _compose_image(original, edits, preview, max_preview_edge=max_preview_edge)
     return rotate_image(image, edits.rotation_angle, crop_corners=edits.crop_rotation_corners)
 
 
@@ -322,6 +326,7 @@ class SourcePreparation:
 
 def _prepare_base_frame(
     original: np.ndarray, edits: EditSettings, preview: bool, cache: PreviewCache | None,
+    *, max_preview_edge: int = 1200,
 ) -> tuple[np.ndarray, float]:
     """旋转 90°、裁剪并缩放到预览尺寸；无修复笔迹的预览态延后抠图合成，避免大图 RGBA 往返缩放。"""
     deferred_matte = preview and bool(edits.cutout.matte_png) and not edits.repair_strokes
@@ -341,7 +346,7 @@ def _prepare_base_frame(
             source = cache.source_cache.prepare(edits)
         cropped = crop_to_box(rotate_right_angles(source, edits.rotation), edits.crop)
         max_edge = max(cropped.shape[:2])
-        base = resize_for_preview(cropped) if preview else cropped
+        base = resize_for_preview(cropped, max_preview_edge) if preview else cropped
         scale = max(base.shape[:2]) / max_edge
         if cache is not None:
             cache.remember_base(base_key, base, scale)
@@ -352,18 +357,20 @@ def _prepare_base_frame(
 
 def _prepare_image(
     original: np.ndarray, edits: EditSettings, preview: bool, cache: PreviewCache | None,
+    *, max_preview_edge: int = 1200,
 ) -> tuple[np.ndarray, float]:
     composed = denoised = dehazed_full = None
     scale = 1.0
     if cache is not None:
-        if cache.original is not original or cache.preview != preview:
+        expected_edge = max_preview_edge if preview else None
+        if cache.original is not original or cache.preview != preview or cache.max_preview_edge != expected_edge:
             raise ValueError("预览缓存与当前图片或分辨率不匹配。")
         geometry = (edits.rotation, edits.crop, edits.geometry, edits.repair_strokes, edits.cutout.matte_key())
         key = (geometry, edits.denoise)
         (composed, denoised, dehazed_full), scale = cache.reuse(key)
     if denoised is None:
         if composed is None:
-            base, scale = _prepare_base_frame(original, edits, preview, cache)
+            base, scale = _prepare_base_frame(original, edits, preview, cache, max_preview_edge=max_preview_edge)
             composed = correct_geometry(base, edits.geometry)
         denoised = _apply_rgb(composed, reduce_noise, edits.denoise, scale, extend=bool(edits.denoise))
     if edits.dehaze:
@@ -398,15 +405,43 @@ def _apply_cached_image_filter(
     return cv2.addWeighted(colors, 1 - alpha, filtered, alpha, 0)
 
 
+def _render_styled_base(
+    original: np.ndarray, edits: EditSettings, preview: bool, cache: PreviewCache,
+    *, max_preview_edge: int = 1200,
+) -> np.ndarray:
+    """在未施加透视变形的预览底图上缓存色彩与细节结果，供透视拖动期间实时变换。"""
+    styled_key = (
+        edits.rotation, edits.crop, edits.repair_strokes, edits.cutout.matte_key(),
+        edits.denoise, edits.dehaze, edits.tone, edits.image_filter, edits.smooth, edits.sharpen,
+    )
+    styled = cache.reuse_styled_base(styled_key)
+    if styled is not None:
+        return styled
+    neutral_edits = replace(edits, geometry=Corrections())
+    image, scale = _prepare_image(original, neutral_edits, preview, cache, max_preview_edge=max_preview_edge)
+    rgb = _rgb(image)
+    alpha_key = edits.rotation, edits.crop, Corrections(), edits.cutout.matte_key()
+    colors = _extend_colors(image, rgb, cache, alpha_key) if edits.smooth or edits.sharpen else rgb
+    colors = apply_tone(colors, edits.tone)
+    colors = _apply_cached_image_filter(colors, neutral_edits, cache)
+    colors = apply_detail(colors, edits.smooth, edits.sharpen, scale)
+    styled = _merge_rgb(image, rgb, colors)
+    cache.remember_styled_base(styled_key, styled)
+    return styled
+
+
 def render_image(
     original: np.ndarray, edits: EditSettings, *, preview: bool, include_overlays: bool = True,
     face_analysis: FaceAnalysis | None = None, preview_cache: PreviewCache | None = None,
+    max_preview_edge: int = 1200, fast_geometry: bool = False,
 ) -> tuple[np.ndarray, int]:
     local_key = None
     cached_local = None
-    if edits.local_masks and preview_cache is not None:
-        if preview_cache.original is not original or preview_cache.preview != preview:
+    if preview_cache is not None:
+        expected_edge = max_preview_edge if preview else None
+        if preview_cache.original is not original or preview_cache.preview != preview or preview_cache.max_preview_edge != expected_edge:
             raise ValueError("预览缓存与当前图片或分辨率不匹配。")
+    if edits.local_masks and preview_cache is not None:
         local_key = (
             edits.rotation, edits.crop, edits.geometry, edits.rotation_angle, edits.crop_rotation_corners,
             edits.repair_strokes, edits.cutout.matte_key(), edits.denoise, edits.dehaze,
@@ -421,14 +456,26 @@ def render_image(
         rgb = _rgb(image)
         colors = rgb
     else:
-        image, scale = _prepare_image(original, edits, preview, preview_cache)
-        rgb = _rgb(image)
         alpha_key = edits.rotation, edits.crop, edits.geometry, edits.cutout.matte_key()
-        colors = _extend_colors(image, rgb, preview_cache, alpha_key) if edits.smooth or edits.sharpen else rgb
-        colors = apply_tone(colors, edits.tone)
-        colors = _apply_cached_image_filter(colors, edits, preview_cache)
-        colors = apply_detail(colors, edits.smooth, edits.sharpen, scale)
-        image = _merge_rgb(image, rgb, colors)
+        pre_rotate_key = (
+            edits.rotation, edits.crop, edits.geometry, edits.repair_strokes, edits.cutout.matte_key(),
+            edits.denoise, edits.dehaze, edits.tone, edits.image_filter, edits.smooth, edits.sharpen,
+        )
+        image = preview_cache.reuse_pre_rotate(pre_rotate_key) if preview_cache is not None else None
+        if image is None:
+            if fast_geometry and preview and preview_cache is not None:
+                styled = _render_styled_base(original, edits, preview, preview_cache, max_preview_edge=max_preview_edge)
+                image = correct_geometry(styled, edits.geometry)
+            else:
+                image, scale = _prepare_image(original, edits, preview, preview_cache, max_preview_edge=max_preview_edge)
+                rgb = _rgb(image)
+                colors = _extend_colors(image, rgb, preview_cache, alpha_key) if edits.smooth or edits.sharpen else rgb
+                colors = apply_tone(colors, edits.tone)
+                colors = _apply_cached_image_filter(colors, edits, preview_cache)
+                colors = apply_detail(colors, edits.smooth, edits.sharpen, scale)
+                image = _merge_rgb(image, rgb, colors)
+            if preview_cache is not None:
+                preview_cache.remember_pre_rotate(pre_rotate_key, image)
         image = rotate_image(image, edits.rotation_angle, crop_corners=edits.crop_rotation_corners)
         face_count = 0
         rgb = _rgb(image)
@@ -453,7 +500,8 @@ def render_image(
         height, width = original.shape[:2]
         colors = apply_local_tone(colors, edits.local_masks, output_size(width, height, edits),
                                  project_subject=lambda m, w, h: project_subject_mask(
-                                     m, (width, height), edits, w, h, preview=preview))
+                                     m, (width, height), edits, w, h, preview=preview,
+                                     max_preview_edge=max_preview_edge))
         image = _merge_rgb(image, rgb, colors)
     image = apply_background(image, edits.cutout.color)
     if include_overlays:

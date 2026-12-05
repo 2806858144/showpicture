@@ -13,11 +13,12 @@ class PreviewCache:
     The editor runs one preview task at a time. Export tasks do not use this cache.
     """
 
-    def __init__(self, original: np.ndarray, *, preview: bool, source_cache=None):
+    def __init__(self, original: np.ndarray, *, preview: bool, source_cache=None, max_preview_edge: int = 1200):
         self.original = original
         self.preview = preview
+        self.max_preview_edge = max_preview_edge if preview else None
         self.source_cache = source_cache
-        self.byte_limit = (24 if preview else 112) * 1024 ** 2
+        self.byte_limit = ((14 if max_preview_edge < 1000 else 24) if preview else 112) * 1024 ** 2
         self._source_buffer = _buffer_owner(original)
         self._base_key = None
         self._base_image = None
@@ -28,6 +29,10 @@ class PreviewCache:
         self._color_sources = [(None, None), (None, None)]
         self._filter_key = None
         self._filter_image = None
+        self._pre_rotate_key = None
+        self._pre_rotate_image = None
+        self._styled_base_key = None
+        self._styled_base_image = None
         self._local_key = None
         self._local_state = None
 
@@ -50,6 +55,8 @@ class PreviewCache:
             self._base_key = key
             self._base_image = None
             self._base_scale = 1.0
+            self._styled_base_key = None
+            self._styled_base_image = None
         return self._base_image, self._base_scale
 
     def remember_base(self, key, image, scale):
@@ -72,10 +79,12 @@ class PreviewCache:
         if self._key is None or key[0] != self._key[0]:
             composed = denoised = dehazed_full = None
             self._filter_key = self._filter_image = None
+            self._pre_rotate_key = self._pre_rotate_image = None
             self._local_key = self._local_state = None
         elif key[1] != self._key[1]:
             denoised = dehazed_full = None
             self._filter_key = self._filter_image = None
+            self._pre_rotate_key = self._pre_rotate_image = None
             self._local_key = self._local_state = None
         self._key = key
         self._images = (composed, denoised, dehazed_full)
@@ -120,6 +129,38 @@ class PreviewCache:
     def clear_filter(self):
         self._filter_key = None
         self._filter_image = None
+
+    def reuse_pre_rotate(self, key):
+        if self._pre_rotate_key == key and self._pre_rotate_image is not None:
+            return self._pre_rotate_image
+        self._pre_rotate_key = None
+        self._pre_rotate_image = None
+        return None
+
+    def remember_pre_rotate(self, key, image):
+        if image is not None and image.nbytes <= self.byte_limit // 2:
+            image.setflags(write=False)
+            self._pre_rotate_key = key
+            self._pre_rotate_image = image
+        else:
+            self._pre_rotate_key = None
+            self._pre_rotate_image = None
+
+    def reuse_styled_base(self, key):
+        if self._styled_base_key == key and self._styled_base_image is not None:
+            return self._styled_base_image
+        self._styled_base_key = None
+        self._styled_base_image = None
+        return None
+
+    def remember_styled_base(self, key, image):
+        if image is not None and image.nbytes <= self.byte_limit // 2:
+            image.setflags(write=False)
+            self._styled_base_key = key
+            self._styled_base_image = image
+        else:
+            self._styled_base_key = None
+            self._styled_base_image = None
 
     def reuse_pre_local(self, key):
         if self._local_key == key and self._local_state is not None:

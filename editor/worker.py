@@ -109,9 +109,14 @@ class FaceThumbnailTask(QRunnable):
         self.signals.finished.emit(self.source, previews)
 
 
+INTERACTIVE_PREVIEW_EDGE = 720
+STANDARD_PREVIEW_EDGE = 1200
+
+
 class RenderTask(QRunnable):
     def __init__(self, revision, original, settings, path=None, encoded=None, *, full_preview=False,
-                 face_analysis=None, preview_cache=None, split_comparison=False, before=None):
+                 interactive=False, fast_geometry=False, face_analysis=None, preview_cache=None,
+                 split_comparison=False, before=None):
         super().__init__()
         self.revision = revision
         self.original = original
@@ -119,6 +124,9 @@ class RenderTask(QRunnable):
         self.path = path
         self.encoded = encoded
         self.full_preview = full_preview
+        self.interactive = interactive and not full_preview and path is None
+        self.fast_geometry = fast_geometry and self.interactive
+        self.max_preview_edge = INTERACTIVE_PREVIEW_EDGE if self.interactive else STANDARD_PREVIEW_EDGE
         self.face_analysis = face_analysis
         self.preview_cache = preview_cache
         self.split_comparison = split_comparison
@@ -138,11 +146,16 @@ class RenderTask(QRunnable):
                     include_overlays=self.path is not None,
                     face_analysis=self.face_analysis,
                     preview_cache=self.preview_cache if self.path is None else None,
+                    max_preview_edge=self.max_preview_edge,
+                    fast_geometry=self.fast_geometry,
                 )
                 if self.path is None:
                     before = self.before
                     if self.split_comparison and before is None:
-                        before = to_qimage(render_composition(self.original, self.settings, preview=preview))
+                        before = to_qimage(render_composition(
+                            self.original, self.settings, preview=preview,
+                            max_preview_edge=self.max_preview_edge,
+                        ))
                     output = to_qimage(result), brightness_histogram(result), before, matte_thumbnail(self.settings.cutout)
                 else:
                     save_image(result, self.path)
